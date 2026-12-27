@@ -15,6 +15,8 @@
 #include "robot/board/factory/board_resolver.h"
 #include "robot/board/feetech_bus/feetech_protocol.h"
 #include "robot/board/joshua_wire/coordinator_policy.h"
+#include "robot/board/peripheral/board_resources.h"
+#include "robot/board/pin/pin_resource.h"
 #include "robot/comm/factory/comm_config_validation.h"
 #include "robot/comm/serial/serial_config_validation.h"
 #include "robot/comm/serial/serial_device_identity.h"
@@ -594,6 +596,65 @@ absl::Status ValidateNamedActionPolicy(const ai::inference::NamedActionPolicy& p
   return absl::OkStatus();
 }
 
+absl::Status ValidateStsTrackingEndpoints(
+    const Robot& robot,
+    const ai::models::SingleModel& model,
+    const ai::inference::NamedActionPolicy::Question& question) {
+  const auto& joint = question.joint_name();
+  const robot::action::SingleAction* action_binding = nullptr;
+  for (const auto& action : robot.actions().single_actions()) {
+    if (!action.has_actuator() || action.actuator().actuator_name() != joint) continue;
+    if (action_binding) return absl::InvalidArgumentError("Ambiguous tracking actuator: " + joint);
+    action_binding = &action;
+  }
+  const bool sts_units = question.tracking().calibration().native_unit() == "sts3215_tick";
+  const bool sts_actuator =
+      action_binding && action_binding->actuator().motor_type() == robot::action::MOTOR_STS3215;
+  if (!sts_units && !sts_actuator) return absl::OkStatus();
+  if (!sts_actuator)
+    return absl::InvalidArgumentError("Tracking requires a matching STS3215 actuator: " + joint);
+  const auto& inputs = model.node().subscriptions();
+  if (inputs.size() != 2 || inputs[0].topic().empty() || inputs[1].topic().empty() ||
+      inputs[0].ros2_data_type() != ros2::data_type::UINT8_MULTI_ARRAY ||
+      inputs[1].ros2_data_type() != ros2::data_type::UINT8_MULTI_ARRAY)
+    return absl::InvalidArgumentError("Tracking requires camera and encoder packet inputs");
+  if (action_binding->node().node_type() != ros2::node::BOARD_PUBSUB ||
+      !action_binding->actuator().sts3215_config().hold_position_on_enable() ||
+      action_binding->node().subscriptions_size() != 1)
+    return absl::InvalidArgumentError("Tracking requires a board actuator with position hold: " +
+                                      joint);
+  const auto& command = action_binding->node().subscriptions(0);
+  ABSL_ASSIGN_OR_RETURN(auto field, ros2_utils::ParseActionTypeFromTopic(command.topic()));
+  if (field != "position" || command.ros2_data_type() != ros2::data_type::FLOAT32)
+    return absl::InvalidArgumentError("Tracking requires a FLOAT32 position command: " + joint);
+
+  auto topic = [](const std::string& name) {
+    return !name.empty() && name.front() == '/' ? name : "/" + name;
+  };
+  const auto feedback = topic(inputs[1].topic());
+  if (topic(inputs[0].topic()) == feedback)
+    return absl::InvalidArgumentError("Tracking requires distinct camera and encoder topics");
+  int matches = 0;
+  for (const auto& sensor : robot.perceptions().single_perceptions()) {
+    for (const auto& output : sensor.node().publishers()) {
+      if (topic(output.topic()) != feedback) continue;
+      const auto& encoder = sensor.sts3215_encoder_config();
+      if (!output.observation_packet() || !sensor.has_sts3215_encoder_config() ||
+          sensor.node().node_type() != ros2::node::BOARD_PUBSUB ||
+          sensor.node().id() != action_binding->node().id() ||
+          encoder.board_name() != action_binding->actuator().board_name() ||
+          encoder.channel() != action_binding->actuator().channel())
+        return absl::InvalidArgumentError(
+            "Tracking encoder must share the actuator board and channel: " + feedback);
+      ++matches;
+    }
+  }
+  if (matches != 1)
+    return absl::InvalidArgumentError("Tracking requires exactly one encoder publisher: " +
+                                      feedback);
+  return absl::OkStatus();
+}
+
 }  // namespace
 
 absl::Status ValidateConfig(const config::Config& config) {
@@ -636,6 +697,9 @@ absl::Status ValidateConfig(const config::Config& config) {
         absl::StrCat("ai.models.single_models[", i, "].openai_decisions_config.policy"),
         simulation_only));
     for (const auto& question : settings.policy().questions()) {
+      if (question.has_operator_goal() && config.has_robot() &&
+          config.general().operation_mode() == General::MODE_TEST)
+        ABSL_RETURN_IF_ERROR(ValidateStsTrackingEndpoints(config.robot(), model, question));
       if (question.choices_size() < 2 || question.choices_size() > 255)
         return absl::InvalidArgumentError("An OpenAI Decisions question requires 2..255 choices");
       static const RE2 non_whitespace(R"([^\p{Z}\x09-\x0D\x1C-\x1F\x{85}])");
@@ -647,7 +711,33 @@ absl::Status ValidateConfig(const config::Config& config) {
   }
   const auto& robot = config.robot();
   ABSL_RETURN_IF_ERROR(ValidateEthercatBoards(robot.boards()));
+  const robot::board::HostGpioBoardConfig* gpio_profile = nullptr;
+  std::map<std::string, const robot::board::Board*> gpio_claims;
   for (const auto& board : robot.boards()) {
+    ABSL_ASSIGN_OR_RETURN(const auto resources, robot::board::ResolveBoardResources(board));
+    if (board.board_type() == robot::board::HOST_GPIO) {
+      for (const auto& p : resources.peripherals)
+        for (const auto& c : p.claims) {
+          const auto [it, inserted] = gpio_claims.emplace(c.identity, &board);
+          if (!inserted && it->second != &board)
+            return absl::InvalidArgumentError("Multiple host boards claim peripheral resource " +
+                                              c.identity);
+        }
+      ABSL_RETURN_IF_ERROR(
+          robot::board::ResolveBoardConfig(robot.boards(), "HOST_GPIO", board.name()).status());
+      const auto& pins = resources.pins;
+      const auto& gpio = board.host_gpio_config();
+      if (gpio_profile && (gpio_profile->profile_id() != gpio.profile_id() ||
+                           gpio_profile->profile_version() != gpio.profile_version()))
+        return absl::InvalidArgumentError(
+            "HOST_GPIO boards must share one host profile and version");
+      gpio_profile = &gpio;
+      for (const auto& pin : pins)
+        if (!gpio_claims.emplace(pin.identity(), &board).second)
+          return absl::InvalidArgumentError("Multiple boards claim GPIO " + pin.identity());
+    } else if (board.has_host_gpio_config()) {
+      return absl::InvalidArgumentError("host_gpio_config requires HOST_GPIO");
+    }
     if (board.board_type() == robot::board::FEETECH_BUS) {
       for (const auto& channel : board.channels()) {
         if (!robot::board::feetech::IsValidServoId(channel.servo_bus().servo_id()))
