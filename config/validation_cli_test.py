@@ -85,6 +85,17 @@ class ValidationCliTest(unittest.TestCase):
                 self.assertEqual(process.returncode, 0)
                 self.assertEqual(report["result"], "valid")
 
+    def test_host_stepper_presets_validate_without_opening_hardware(self):
+        root = BINARY.parent / "config_preset/example"
+        for board in ("pi5", "orin_nano"):
+            path = root / f"{board}_stepper_trajectory.pbtxt"
+            with self.subTest(board=board):
+                process, report = self.run_validator(
+                    "--config", str(path), input_path=path
+                )
+                self.assertEqual(process.returncode, 0, report)
+                self.assertEqual(report["result"], "valid")
+
     def test_esp32_pwm_frequency_respects_native_resolution(self):
         preset = BINARY.parent / "config_preset/example/esp32_peripherals.pbtxt"
         source = preset.read_text()
