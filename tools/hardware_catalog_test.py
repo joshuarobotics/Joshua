@@ -38,7 +38,6 @@ class DeviceCatalogTest(unittest.TestCase):
         return copy.deepcopy(self.devices["sunplus-spca2281-xwf-1080p"])
 
     def test_one_file_contains_all_existing_history_and_inline_evidence(self):
-        self.assertEqual(len(self.devices), 14)
         tests = [t for d in self.devices.values() for t in d["validation_history"]]
         self.assertEqual(len(tests), 13)
         self.assertEqual(sum(t["result"] == "failed" for t in tests), 4)
@@ -71,6 +70,16 @@ class DeviceCatalogTest(unittest.TestCase):
                 self.assertEqual(
                     hashlib.sha256(e["notes"].encode()).hexdigest(), e["sha256"]
                 )
+
+    def test_nowth_microphone_registration(self):
+        device = self.devices["nowth-usb-lavalier"]
+        self.assertEqual(device["kind"], "sensor")
+        self.assertEqual(device["integration"]["driver"], "AlsaAudio")
+        self.assertTrue(device["integration"]["implemented"])
+        self.assertIn(
+            "config/config_preset/example/nowth_usb_microphone.pbtxt",
+            device["integration"]["presets"],
+        )
 
     def qualified_fixture(self):
         device = self.camera()
@@ -496,10 +505,25 @@ class DeviceCatalogTest(unittest.TestCase):
                 load_devices(target, check_files=False)
 
     def test_queries_are_device_first_and_history_paginates(self):
-        result = query_catalog()
-        validate_query_report(result)
-        self.assertEqual(len(result["data"]["entries"]), 14)
-        self.assertNotIn("notes", json.dumps(result["data"]["entries"]))
+        device_ids = []
+        device_cursors = set()
+        cursor = None
+        while True:
+            filters = dict(limit=3)
+            if cursor:
+                filters["cursor"] = cursor
+            result = query_catalog(**filters)
+            validate_query_report(result)
+            self.assertEqual(result["status_code"], "OK")
+            entries = result["data"]["entries"]
+            self.assertNotIn("notes", json.dumps(entries))
+            device_ids.extend(entry["id"] for entry in entries)
+            cursor = result["data"]["next_cursor"]
+            if not cursor:
+                break
+            self.assertNotIn(cursor, device_cursors)
+            device_cursors.add(cursor)
+        self.assertCountEqual(device_ids, self.devices.keys())
         self.assertEqual(
             query_catalog(kind="camera")["data"]["entries"][0]["id"],
             "sunplus-spca2281-xwf-1080p",
@@ -575,7 +599,10 @@ class DeviceCatalogTest(unittest.TestCase):
             d["integration"].pop("legacy_attestation", None)
             d["integration"]["status"] = "candidate"
             (root / "another-camera.json").write_text(json.dumps(d))
-            self.assertEqual(len(load_devices(root, check_files=False)), 15)
+            self.assertEqual(
+                set(load_devices(root, check_files=False)),
+                set(self.devices) | {"another-camera"},
+            )
 
     def test_history_allows_append_and_integration_notes_but_preserves_past_tests(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -634,21 +661,23 @@ class DeviceCatalogTest(unittest.TestCase):
             self.assertEqual(file.read_bytes(), before)
 
     def test_cli_queries_honor_explicit_kind_without_filtering_by_default(self):
-        for view, kind, count in (
-            ("devices", None, 14),
-            ("devices", "camera", 1),
-            ("devices", "board", 4),
-            ("devices", "actuator", 1),
-            ("devices", "software", 5),
-            ("devices", "host", 2),
-            ("history", None, 13),
-            ("history", "camera", 2),
+        for view, kind in (
+            ("devices", None),
+            ("devices", "camera"),
+            ("devices", "board"),
+            ("devices", "actuator"),
+            ("devices", "software"),
+            ("devices", "host"),
+            ("devices", "sensor"),
+            ("history", None),
+            ("history", "camera"),
         ):
             with self.subTest(view=view, kind=kind):
-                args = [str(self.cli), "--query", view]
+                args = [str(self.cli), "--query", view, "--limit", "3"]
                 if kind:
                     args += ["--kind", kind]
                 entries = []
+                cursors = set()
                 cursor = None
                 while True:
                     run = subprocess.run(
@@ -664,7 +693,27 @@ class DeviceCatalogTest(unittest.TestCase):
                     cursor = report["data"]["next_cursor"]
                     if not cursor:
                         break
-                self.assertEqual(len(entries), count)
+                    self.assertNotIn(cursor, cursors)
+                    cursors.add(cursor)
+                matching_devices = [
+                    d
+                    for d in self.devices.values()
+                    if kind is None or d["kind"] == kind
+                ]
+                if view == "devices":
+                    self.assertCountEqual(
+                        [entry["id"] for entry in entries],
+                        [d["id"] for d in matching_devices],
+                    )
+                else:
+                    self.assertCountEqual(
+                        [(entry["hardware_id"], entry["id"]) for entry in entries],
+                        [
+                            (d["id"], test["id"])
+                            for d in matching_devices
+                            for test in d["validation_history"]
+                        ],
+                    )
                 if kind:
                     for entry in entries:
                         actual_kind = (
