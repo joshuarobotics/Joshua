@@ -115,6 +115,47 @@ for cancellation, rollback, clocks and the uninterruptible-camera process fallba
 The normative topology and qualification rules live in
 [robot/AGENTS.md](../robot/AGENTS.md#hardware-topology-and-latency-budgets).
 
+## Native control decision
+
+Joshua P0 targets one native control loop for a robot. ROS 2 remains the
+application interface for commands, observation and monitoring. Maintaining a
+second execution backend would duplicate integration and timing tests before
+the first physical reference configuration is qualified. Revisit
+`ros2_control` when a concrete controller, vendor plugin or deployment
+requires it. Keep device protocols and policy adapters independent of that
+choice.
+
+This decision sets design constraints for new work. Existing presets retain
+their execution paths. The [supported components guide](SUPPORTED_COMPONENTS.md)
+records implementation limits. The [P0 epic](https://github.com/joshuarobotics/Joshua/issues/215)
+tracks delivery and qualification.
+
+### Ownership within a cycle
+
+The proposed cycle has three stages. These boundaries let a reviewer identify
+where a missed observation or a failed command must be handled.
+
+| Stage | Owner and responsibility | Failure boundary |
+| --- | --- | --- |
+| Read | Board coordinators and sensor owners supply a timestamped snapshot. Preserve sample age and clock domain. | Reject stale or incomplete required inputs before updating the controller. |
+| Update | The runtime schedules one update from the snapshot. The policy adapter owns model transforms. | Reject invalid or late results before dispatch. Never replay a stale target implicitly. |
+| Write | A single command owner stages validated targets and dispatches through existing board sessions. | Report partial writes per resource. A bus error can leave the physical state unknown. |
+
+The [launcher](../launcher/AGENTS.md) supervises processes. A controller does
+not open a second connection to a board or take over process supervision.
+Use [RobotTime](ROBOT_TIME.md) for the configured robot clock. Physical
+timeouts must still advance when simulation pauses. A software stop request
+alone provides no evidence of physical stopping.
+
+### Reviewing a change
+
+Reference the stable work ID and the [tracking epic](https://github.com/joshuarobotics/Joshua/issues/215)
+in each implementation PR. Close only the corresponding work issue. Describe
+any change to ownership, timing, failure handling or configuration compatibility
+in the affected directory contract. Attach reproducible test results and
+identify remaining gaps. Record physical evidence in the
+[hardware catalog](hardware_catalog/AGENTS.md). Keep work status in the epic.
+
 ## Related documentation
 
 The data collection and simulation links below describe the migration from older
