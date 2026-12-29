@@ -22,7 +22,8 @@
         "host",
         "power",
         "assembly",
-        "other"
+        "other",
+        "software"
       ]
     },
     "manufacturer": {
@@ -195,6 +196,70 @@
           "minLength": 1,
           "maxLength": 4096,
           "pattern": "^[^\\x00-\\x1f]*$"
+        },
+        "implemented": {
+          "type": "boolean"
+        },
+        "legacy_attestation": {
+          "type": "object",
+          "properties": {
+            "date": {
+              "const": "2026-12-25"
+            },
+            "reviewed_by": {
+              "const": "hsmoon5458"
+            },
+            "basis": {
+              "enum": [
+                "Project owner confirmed existing integrated hardware; historical validation attestation, not a newly executed or independently reviewed test.",
+                "Project owner confirmed existing integrated device software as verified and integrated; historical validation attestation, not a newly executed or independently reviewed test."
+              ]
+            },
+            "reference": {
+              "enum": [
+                "https://github.com/joshuarobotics/Joshua/pull/213",
+                "https://github.com/joshuarobotics/Joshua/pull/214"
+              ]
+            },
+            "capabilities": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "date",
+            "reviewed_by",
+            "basis",
+            "reference",
+            "capabilities"
+          ],
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "properties": {
+                "basis": {
+                  "const": "Project owner confirmed existing integrated hardware; historical validation attestation, not a newly executed or independently reviewed test."
+                },
+                "reference": {
+                  "const": "https://github.com/joshuarobotics/Joshua/pull/213"
+                }
+              }
+            },
+            {
+              "properties": {
+                "basis": {
+                  "const": "Project owner confirmed existing integrated device software as verified and integrated; historical validation attestation, not a newly executed or independently reviewed test."
+                },
+                "reference": {
+                  "const": "https://github.com/joshuarobotics/Joshua/pull/214"
+                }
+              }
+            }
+          ]
         }
       },
       "required": [
@@ -203,7 +268,8 @@
         "implementations",
         "presets",
         "guide",
-        "support_scope"
+        "support_scope",
+        "implemented"
       ],
       "additionalProperties": false
     },
@@ -677,6 +743,41 @@
               }
             },
             "required": [
+              "description"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "software"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "category_details": {
+            "type": "object",
+            "properties": {
+              "category": {
+                "enum": [
+                  "Device drivers and SDKs",
+                  "Sensor capture",
+                  "Hardware control",
+                  "Device communication"
+                ]
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "category",
               "description"
             ],
             "additionalProperties": false
@@ -1537,6 +1638,12 @@
         },
         "specification": {
           "$ref": "#/$defs/specification"
+        },
+        "validation_context": {
+          "enum": [
+            "joshua_hardware",
+            "joshua_software"
+          ]
         }
       },
       "required": [

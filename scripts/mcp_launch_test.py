@@ -90,7 +90,10 @@ class RuntimeTest(unittest.TestCase):
                 code = 1
             else:
                 stage = Path(kwargs["env"]["JOSHUA_MCP_ARTIFACTS"])
-                for name in (*runtime.BINARIES, "tools/mcp/image_observer"):
+                binaries = runtime.PREPARED_BINARIES
+                if (self.root / "demos/decisions_tracking/BUILD").is_file():
+                    binaries += (runtime.TRACKING_BINARY,)
+                for name in binaries:
                     if name.endswith("/image_observer") and self.missing_camera_helper:
                         continue
                     target = stage / name
@@ -223,11 +226,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(
             command[command.index("mcp-serve") + 1 :],
             [
-                "/opt/joshua-mcp/tools/mcp/config_validation_server",
-                "--validator",
-                "/opt/joshua-mcp/config/joshua_validate_config",
-                "--inspector",
-                "/opt/joshua-mcp/config/joshua_inspect_config",
+                "/opt/joshua-mcp/tools/mcp/observation_server",
                 "--config-root",
                 "/configs",
                 "--ros-config",
@@ -238,6 +237,7 @@ class RuntimeTest(unittest.TestCase):
                 "/opt/joshua-mcp/tools/mcp/image_observer",
             ],
         )
+        self.assertEqual(env["JOSHUA_MCP_CONFIG_ROOT"], str(self.runtime.config_root))
         immutable = "container:" + self.camera_runtime["Id"]
         self.assertEqual(env["JOSHUA_MCP_NETWORK_MODE"], immutable)
         self.assertEqual(env["JOSHUA_MCP_IPC_MODE"], immutable)
@@ -612,20 +612,72 @@ class RuntimeTest(unittest.TestCase):
             self.prepare()
         self.assertEqual(self.runtime.read_state(), first)
 
-    def test_check_runs_real_protocol_client_with_optional_candidate(self):
+    def test_check_runs_real_protocol_client(self):
         self.prepare()
         with mock.patch.object(runtime, "require_host"):
-            report = self.runtime.check("example/candidate.pbtxt")
+            report = self.runtime.check()
         self.assertTrue(report["ok"])
         command = next(args for args, _ in reversed(self.calls) if "mcp-check" in args)
         self.assertEqual(
-            command[-3:],
-            [
-                "/opt/joshua-mcp/tools/mcp/setup_smoke",
-                "--config",
-                "example/candidate.pbtxt",
-            ],
+            command[-1:],
+            ["/opt/joshua-mcp/tools/mcp/setup_smoke"],
         )
+
+    def test_legacy_prepared_generation_prompts_prepare_and_recovers(self):
+        state = self.prepare()
+        generation = self.runtime.state_dir / state["generation"]
+        mcp_dir = generation / "tools/mcp"
+        old_bin = mcp_dir / "config_validation_server"
+        new_bin = mcp_dir / "observation_server"
+        manifest_path = generation / "generation.json"
+        generation.chmod(0o755)
+        mcp_dir.chmod(0o755)
+        manifest_path.chmod(0o644)
+        new_bin.rename(old_bin)
+        manifest = json.loads(manifest_path.read_text())
+        manifest["files"] = runtime.file_hashes(generation)
+        manifest_path.write_text(json.dumps(manifest))
+        manifest_path.chmod(0o444)
+        mcp_dir.chmod(0o555)
+        generation.chmod(0o555)
+        self.calls.clear()
+        with mock.patch.object(runtime, "require_host"):
+            with self.assertRaisesRegex(
+                runtime.McpError, "observation_server.*prepare"
+            ):
+                self.runtime.serve()
+        self.assertFalse(any("mcp-serve" in args for args, _ in self.calls))
+        recovered = self.prepare()
+        self.assertNotEqual(recovered["generation"], state["generation"])
+        self.serve()
+
+    def test_camera_serve_rejects_unsafe_or_partial_config_before_container(self):
+        self.prepare()
+        self.calls.clear()
+        for kwargs in (
+            {
+                "ros_config": "../outside.pbtxt",
+                "camera_id": "sensor:webcam",
+                "runtime_container": "camera-runtime",
+            },
+            {
+                "ros_config": "/etc/passwd",
+                "camera_id": "sensor:webcam",
+                "runtime_container": "camera-runtime",
+            },
+            {
+                "ros_config": "",
+                "camera_id": "sensor:webcam",
+                "runtime_container": "camera-runtime",
+            },
+            {
+                "ros_config": "example/publish_camera.pbtxt",
+                "camera_id": "sensor:webcam",
+            },
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(runtime.McpError):
+                self.runtime.serve(**kwargs)
+        self.assertFalse(any("run" in args for args, _ in self.calls))
 
     def test_prepare_refuses_source_change_before_publication(self):
         with mock.patch.object(runtime, "require_host"), mock.patch.object(
@@ -692,6 +744,63 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(env["JOSHUA_MCP_USER"], f"{os.getuid()}:{os.getgid()}")
         self.assertEqual(
             env["JOSHUA_MCP_CONFIG_ROOT"], str(self.root / "config/config_preset")
+        )
+
+    def test_tracking_recording_requires_the_source_preset(self):
+        for option in ("--tracking-bag", "--tracking-preset"):
+            with self.subTest(option=option), self.assertRaisesRegex(
+                runtime.McpError, "--tracking-bag and --tracking-preset"
+            ):
+                runtime.main(["serve-decisions", option, str(self.root)])
+
+    def test_decisions_without_demo_supports_chat_and_rejects_tracking(self):
+        state = self.prepare()
+        self.runtime.environ["OPENAI_API_KEY"] = "test"
+        with mock.patch.object(runtime, "require_host"), mock.patch.object(
+            runtime, "source_manifest", return_value=state["source"]
+        ), mock.patch.object(runtime.subprocess, "Popen") as launch:
+            launch.return_value.wait.return_value = 0
+            self.runtime.serve(mode="serve-decisions")
+            self.assertIn(
+                "/opt/joshua-mcp/" + runtime.DECISIONS_BINARY, launch.call_args.args[0]
+            )
+            with self.assertRaisesRegex(runtime.McpError, "tracking demo"):
+                self.runtime.serve(
+                    mode="serve-decisions",
+                    tracking_bag=self.root,
+                    tracking_preset=self.root,
+                )
+            launch.assert_called_once()
+
+    def test_tracking_recording_and_custom_preset_mount_read_only(self):
+        demo = self.root / "demos/decisions_tracking"
+        demo.mkdir(parents=True)
+        (demo / "BUILD").touch()
+        state = self.prepare()
+        bag = self.root / "simulation recording"
+        bag.mkdir()
+        preset = self.root / "calibrated.pbtxt"
+        preset.touch()
+        self.runtime.environ["OPENAI_API_KEY"] = "test"
+        with mock.patch.object(runtime, "require_host"), mock.patch.object(
+            runtime, "source_manifest", return_value=state["source"]
+        ), mock.patch.object(runtime.subprocess, "Popen") as launch:
+            launch.return_value.wait.return_value = 0
+            self.runtime.serve(
+                mode="serve-decisions", tracking_bag=bag, tracking_preset=preset
+            )
+        command = launch.call_args.args[0]
+        self.assertIn("/opt/joshua-mcp/" + runtime.TRACKING_BINARY, command)
+        self.assertIn(f"{bag}:/tracking-bag:ro", command)
+        self.assertIn(f"{preset}:/tracking-preset.pbtxt:ro", command)
+        self.assertEqual(
+            command[-4:],
+            [
+                "--tracking-bag",
+                "/tracking-bag",
+                "--tracking-preset",
+                "/tracking-preset.pbtxt",
+            ],
         )
 
     def test_runtime_uses_prepared_compose_even_if_source_definition_changes(self):
@@ -1076,6 +1185,17 @@ class ComposeContractTest(unittest.TestCase):
                 text=True,
             )
         )
+        decisions = model["services"]["mcp-decisions"]
+        self.assertEqual(decisions["network_mode"], "bridge")
+        self.assertTrue(decisions["read_only"])
+        self.assertFalse(decisions.get("devices"))
+        self.assertFalse(decisions.get("privileged"))
+        self.assertEqual(
+            [v["target"] for v in decisions["volumes"]], ["/opt/joshua-mcp"]
+        )
+        inspection = model["services"]["mcp-serve"]
+        self.assertEqual(inspection["network_mode"], "none")
+        self.assertNotIn("OPENAI_API_KEY", inspection["environment"])
         prepare = model["services"]["mcp-prepare"]
         self.assertEqual(prepare["user"], f"{os.getuid()}:{os.getgid()}")
         self.assertEqual(prepare["cap_drop"], ["ALL"])
@@ -1178,10 +1298,19 @@ class PackagingTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def test_prepare_builds_and_retains_image_observer_with_its_runfiles(self):
+    def test_prepare_retains_all_binaries_and_image_observer_runfiles(self):
+        self.check_package(runtime.PREPARED_BINARIES)
+
+    def test_prepare_includes_replay_only_with_demo(self):
+        demo = self.root / "workspace/demos/decisions_tracking"
+        demo.mkdir(parents=True)
+        (demo / "BUILD").touch()
+        self.check_package((*runtime.PREPARED_BINARIES, runtime.TRACKING_BINARY))
+
+    def check_package(self, binaries):
         bazel = self.root / "bazel"
         binary_root = bazel / "bin"
-        for name in (*runtime.BINARIES, "tools/mcp/image_observer"):
+        for name in binaries:
             target = binary_root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("executable")
@@ -1191,6 +1320,8 @@ class PackagingTest(unittest.TestCase):
         output = self.root / "output"
 
         def path(value):
+            if str(value).startswith("/workspace/"):
+                return self.root / str(value).lstrip("/")
             return output if value == "/artifacts" else Path(value)
 
         def info(args, **_kwargs):
@@ -1204,10 +1335,10 @@ class PackagingTest(unittest.TestCase):
             "sys.argv", ["mcp_container_prepare.py", "--stack", "u22"]
         ):
             self.assertEqual(packager.main(), 0)
-        self.assertIn("//tools/mcp:image_observer", build.call_args.args[0])
-        self.assertEqual(
-            (output / "tools/mcp/image_observer").read_text(), "executable"
-        )
+        for name in binaries:
+            package, binary = name.rsplit("/", 1)
+            self.assertIn(f"//{package}:{binary}", build.call_args.args[0])
+            self.assertEqual((output / name).read_text(), "executable")
         self.assertEqual(
             (output / "tools/mcp/image_observer.runfiles/shared/data").read_text(),
             "native runfile",

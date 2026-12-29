@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("//ai/models:requirements.bzl", "model_requirement")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//:requirements.bzl", "requirement")
 load("//:system_ros2_rules.bzl", "ros2_cpp_binary")
@@ -11,54 +12,25 @@ exports_files([
 ])
 
 py_library(
-    name = "config_validation_lib",
+    name = "observation_server_lib",
     srcs = [
-        "config_validation_server.py",
-        "hardware_catalog.py",
+        "common.py",
         "image_source.py",
-        "inspection_adapters.py",
         "inspection_server.py",
         "interfaces.py",
         "snapshot_observer.py",
     ],
-    data = ["//docs/hardware_catalog:records"],
+    visibility = ["//visibility:public"],
     deps = [
         ":observation_source",
-        "//tools:hardware_catalog_lib",
     ] + mcp_requirement("mcp"),
 )
 
 py_binary(
-    name = "config_validation_server",
+    name = "observation_server",
     srcs = ["main.py"],
     main = "main.py",
-    deps = [":config_validation_lib"],
-)
-
-py_test(
-    name = "hardware_catalog_test",
-    srcs = ["hardware_catalog_test.py"],
-    data = [
-        "//config/config_preset:config_presets",
-        "//docs:SUPPORTED_HARDWARE.md",
-        "//docs:TESTED_HARDWARE.md",
-        "//docs/hardware_catalog:records",
-        "//robot/perception/camera:cv_camera.cc",
-    ],
-    deps = [
-        ":config_validation_lib",
-        "//tools:hardware_catalog_lib",
-    ],
-)
-
-py_test(
-    name = "config_validation_server_test",
-    srcs = ["config_validation_server_test.py"],
-    data = [
-        ":config_validation_server",
-        "//config:joshua_validate_config",
-    ],
-    deps = [":config_validation_lib"] + mcp_requirement("mcp"),
+    deps = [":observation_server_lib"],
 )
 
 py_test(
@@ -67,13 +39,11 @@ py_test(
     timeout = "moderate",
     srcs = ["inspection_server_test.py"],
     data = [
-        ":config_validation_server",
-        "//config:joshua_inspect_config",
-        "//config:joshua_validate_config",
+        ":observation_server",
         "//launcher/node_manager:observation_fixture",
     ],
     tags = ["local"],
-    deps = [":config_validation_lib"] + mcp_requirement("mcp"),
+    deps = [":observation_server_lib"] + mcp_requirement("mcp"),
 )
 
 py_library(
@@ -93,18 +63,16 @@ py_test(
     timeout = "moderate",
     srcs = ["image_source_test.py"],
     data = [
-        ":config_validation_server",
         ":image_observer",
         ":image_observer_codec_failure_fixture",
         ":image_observer_codec_oversize_fixture",
         ":image_observer_fixture",
         ":image_observer_race_fixture",
-        "//config:joshua_inspect_config",
-        "//config:joshua_validate_config",
+        ":observation_server",
     ],
     tags = ["local"],
     deps = [
-        ":config_validation_lib",
+        ":observation_server_lib",
         ":observation_source",
     ] + mcp_requirement("mcp") + requirement("pillow"),
 )
@@ -114,29 +82,34 @@ py_test(
     size = "medium",
     srcs = ["image_source_lifecycle_test.py"],
     deps = [
-        ":config_validation_lib",
+        ":observation_server_lib",
         ":observation_source",
     ],
 )
 
-py_binary(
-    name = "setup_smoke",
+py_library(
+    name = "setup_smoke_lib",
     srcs = ["setup_smoke.py"],
     deps = mcp_requirement("mcp"),
+)
+
+py_binary(
+    name = "setup_smoke",
+    srcs = ["setup_smoke_main.py"],
+    main = "setup_smoke_main.py",
+    deps = [":setup_smoke_lib"],
 )
 
 py_test(
     name = "setup_smoke_test",
     size = "medium",
-    srcs = ["setup_smoke.py"],
-    args = ["--test"],
+    srcs = ["setup_smoke_test.py"],
     data = [
-        ":config_validation_server",
-        "//config:joshua_inspect_config",
-        "//config:joshua_validate_config",
+        ":observation_server",
+        "//launcher/node_manager:observation_fixture",
     ],
-    main = "setup_smoke.py",
-    deps = mcp_requirement("mcp"),
+    tags = ["local"],
+    deps = [":setup_smoke_lib"],
 )
 
 cc_library(
@@ -228,4 +201,57 @@ ros2_cpp_binary(
         "@local_deps//:imgcodecs",
         "@protobuf",
     ],
+)
+
+py_library(
+    name = "decisions_request",
+    srcs = ["decisions_chat_router.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//ai/inference:agent",
+        "//ai/models/openai_decisions:adapter",
+        "//ai/models/openai_decisions:agent",
+    ] + model_requirement("openai_decisions", "openai"),
+)
+
+py_library(
+    name = "chat_server",
+    srcs = ["chat_server.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":decisions_request",
+    ] + model_requirement("openai_decisions", "openai") + mcp_requirement("mcp"),
+)
+
+py_binary(
+    name = "decisions_server",
+    srcs = ["decisions_server.py"],
+    deps = [
+        ":chat_server",
+        ":observation_server_lib",
+    ],
+)
+
+py_library(
+    name = "decisions_fixture",
+    testonly = True,
+    srcs = ["decisions_fixture.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":chat_server",
+        ":decisions_request",
+        ":observation_server_lib",
+    ] + model_requirement("openai_decisions", "httpx2") + model_requirement("openai_decisions", "openai"),
+)
+
+py_test(
+    name = "decisions_request_test",
+    srcs = ["decisions_chat_router_test.py"],
+    main = "decisions_chat_router_test.py",
+    deps = [
+        ":chat_server",
+        ":decisions_fixture",
+        ":decisions_request",
+        ":observation_server_lib",
+    ] + mcp_requirement("mcp") + model_requirement("openai_decisions", "httpx2") + model_requirement("openai_decisions", "openai"),
 )

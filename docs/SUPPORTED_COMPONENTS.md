@@ -15,17 +15,18 @@ versioned specifications, dated runs and reviewed assessments. Results retain
 operator/reviewer identities and times, measurements, limitations and failures.
 The original camera-only [model list](SUPPORTED_HARDWARE.md) and
 [test view](TESTED_HARDWARE.md) remain generated compatibility entrypoints.
+Integrated means implemented, validated under Joshua, and reviewed.
 A test does not automatically add a model or broaden its support scope; an absent model is not necessarily
 incompatible with an existing driver.
 
-For LLM discovery, [MCP](../tools/mcp/AGENTS.md) exposes
-`query_hardware_catalog(view="history", hardware_id="ti-lp-am243")` for the
-full catalog with bounded pagination,
-`list_supported_components()` for factory implementations,
-`list_supported_hardware(kind="camera", query="XWF-1080P")` for model discovery,
-and `list_hardware_test_records(hardware_id="sunplus-spca2281-xwf-1080p")` for
-the model's historical runs. These queries do not establish readiness of a
-connected device.
+For CLI and agent discovery inside Docker, use
+`bazel run //tools:hardware_catalog_cli -- --query devices` (or
+`--query history --hardware-id ti-lp-am243`) for the hardware validation
+catalog and `bazel run //config:joshua_inspect_config -- --operation
+list_supported_components` for compiled factory implementations, or inspect
+`docs/hardware_catalog/*.json` directly via
+[joshua-guided-integration](skills/joshua-guided-integration/SKILL.md). These
+queries do not establish readiness of a connected device.
 
 ## Hardware path
 
@@ -39,10 +40,11 @@ determines which actuator can use each channel.
 | `AM243` | [JoshuaWire over serial or paired message/cyclic EtherCAT](../robot/board/joshua_wire/joshua_wire_board.cc) | [Serial](../config/config_preset/example/am243_serial_demo.pbtxt), [JW EtherCAT](../config/config_preset/example/am243_jw_ethercat_demo.pbtxt); current AM243 channels are software-only, with no STEP/DIR GPIO output |
 | `TEENSY41` | [Serial JoshuaWire](../robot/board/teensy/teensy_board.h) | [Stepper preset](../config/config_preset/example/teensy_stepper_demo.pbtxt) |
 | `ESP32` | [Serial JoshuaWire](../robot/board/esp32/esp32_board.h) | [Stepper preset](../config/config_preset/example/esp32_stepper_demo.pbtxt) |
+| `HOST_GPIO` | [Linux digital pins](../robot/board/host_gpio/README.md), Pi 5 J8 / Orin Nano P3768 J12 | [Pi 5](../config/config_preset/example/pi5_gpio.pbtxt), [Orin Nano](../config/config_preset/example/orin_nano_gpio.pbtxt); board API only, physical qualification pending |
 | `MOCK` | [Test-only board](../robot/board/mock/mock_board.cc) | [Board factory tests](../robot/board/factory/board_factory_test.cc) |
 
-`ARDUINO_UNO` and `HOST_GPIO` appear in the
-[board schema](../robot/board/proto/board.proto), but the factory rejects them
+`ARDUINO_UNO` appears in the
+[board schema](../robot/board/proto/board.proto), but the factory rejects it
 as unimplemented. A schema enum is not implementation or test evidence.
 For physical bring-up and firmware verification, use the
 [firmware status table](../firmware/AGENTS.md#current-firmware-records);
@@ -72,8 +74,8 @@ configuration; Sunplus uses that existing implementation.
 
 | Area | Implemented scope | Source and examples |
 | --- | --- | --- |
-| Model adapters | Random noise and SmolVLA have registered adapters and manifests. | [Model build registry](../ai/models/BUILD), [random-noise preset](../config/config_preset/so100/random_noise.pbtxt); SmolVLA has [a manifest](../ai/models/smolvla/model.textproto) but no checked-in preset. |
-| Simulation | MuJoCo interactive, passive, mirror, and offscreen modes; Isaac Sim backend. | [Simulation guide](../simulation/AGENTS.md), [SO-100 interactive preset](../config/config_preset/so100/sim_interactive.pbtxt). No Isaac Sim preset ships in the repo. Mirror mode's [preset](../config/config_preset/so100/sim_mirror.pbtxt) also opens a real serial bus. |
+| Model adapters | Random noise is the only registered adapter. | [Model registry](../ai/models/BUILD), [random-noise preset](../config/config_preset/so100/random_noise.pbtxt). |
+| Simulation | MuJoCo engine for standalone callers. The robot launcher rejects simulation jobs. | [Engine guide](../simulation/AGENTS.md). |
 | ROS 2 types | The enum and Python resolver map message classes for generic subscription/data collection. A mapping entry alone does not establish support in every node. | [Type enum](../ros2/proto/ros2_data_type.proto), [resolver](../ros2/ros2_type_resolver.py). |
 | Concrete publishers | Camera publishes `Image`; lidar publishes `PointCloud2`. Position publishers select compiled scalar, array, or JointState conversions from config. Message support depends on the node. | [Camera](../ros2/camera_publisher.cc), [lidar](../ros2/lidar_publisher.cc), [position](../ros2/position_publisher.cc), [typed position contracts](../ros2/AGENTS.md#typed-position-and-actuator-messages). |
 

@@ -6,22 +6,24 @@ package(default_visibility = ["//visibility:public"])
 filegroup(
     name = "sources",
     srcs = glob(["*.py"]) + [
+        "//ai/models/openai_decisions:adapter",
         "//ai/models/random_noise:adapter",
-        "//ai/models/smolvla:adapter",
     ],
 )
 
 filegroup(
     name = "manifests",
     srcs = [
+        "//ai/models/openai_decisions:model.textproto",
         "//ai/models/random_noise:model.textproto",
-        "//ai/models/smolvla:model.textproto",
     ],
 )
 
 filegroup(
     name = "locks",
     srcs = [
+        "//ai/models/openai_decisions:requirements.lock",
+        "//ai/models/openai_decisions:requirements_3.12.lock",
         "//ai/models/smolvla:requirements.lock",
         "//ai/models/smolvla:requirements_3.12.lock",
     ],
@@ -32,9 +34,9 @@ py_library(
     name = "registry",
     srcs = ["registry.py"],
     deps = [
-        "//ai/proto:ai_model_py_proto",
         "//ai/inference:adapter",
         "//ai/inference:manifest",
+        "//ai/proto:ai_model_py_proto",
         "//config/proto:config_py_proto",
     ] + requirement("protobuf"),
 )

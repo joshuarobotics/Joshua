@@ -26,13 +26,13 @@ STACKS = {
     "u24": ("joshua:u24-jazzy", "jazzy", "3.12"),
 }
 BINARIES = (
-    "tools/mcp/config_validation_server",
+    "tools/mcp/observation_server",
     "tools/mcp/setup_smoke",
-    "config/joshua_validate_config",
-    "config/joshua_inspect_config",
 )
 IMAGE_OBSERVER = "tools/mcp/image_observer"
-PREPARED_BINARIES = (*BINARIES, IMAGE_OBSERVER)
+DECISIONS_BINARY = "tools/mcp/decisions_server"
+TRACKING_BINARY = "demos/decisions_tracking/tracking_server"
+PREPARED_BINARIES = (*BINARIES, IMAGE_OBSERVER, DECISIONS_BINARY)
 ROOT_LABEL = "io.joshua.mcp.root"
 
 
@@ -762,7 +762,21 @@ class Runtime:
                 raise ValueError("hash mismatch")
             for name in BINARIES:
                 if not (generation / name).is_file():
-                    raise ValueError("missing binary")
+                    if (
+                        name == "tools/mcp/observation_server"
+                        and (
+                            generation / "tools/mcp/config_validation_server"
+                        ).is_file()
+                    ):
+                        raise McpError(
+                            "Prepared MCP artifacts are from an older revision "
+                            "(missing tools/mcp/observation_server); run "
+                            "./scripts/joshua_mcp.sh prepare",
+                            "artifacts_invalid",
+                        )
+                    raise ValueError(f"missing binary: {name}")
+        except McpError:
+            raise
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise McpError(
                 "Prepared artifacts failed integrity validation; run prepare",
@@ -869,12 +883,10 @@ class Runtime:
         report["ok"] = report["status"] == "ready" and not report["problems"]
         return report
 
-    def check(self, config=None):
+    def check(self):
         require_host()
         state = self.checked_state()
         args = ["/opt/joshua-mcp/tools/mcp/setup_smoke"]
-        if config is not None:
-            args += ["--config", config]
         result = self.run_container(state, "mcp-check", args)
         try:
             report = json.loads(result.stdout)
@@ -974,7 +986,19 @@ class Runtime:
             "localhost_only": localhost_only,
         }
 
-    def serve(self, ros_config=None, camera_id=None, runtime_container=None):
+    def serve(
+        self,
+        ros_config=None,
+        camera_id=None,
+        runtime_container=None,
+        *,
+        mode="serve",
+        observation_dir=None,
+        tracking_bag=None,
+        tracking_preset=None,
+    ):
+        if (tracking_bag is None) != (tracking_preset is None):
+            raise McpError("--tracking-bag and --tracking-preset are required together")
         selection = (ros_config, camera_id, runtime_container)
         camera_enabled = any(value is not None for value in selection)
         if camera_enabled:
@@ -1028,11 +1052,7 @@ class Runtime:
         extra = ()
         if camera_enabled:
             extra = (
-                "/opt/joshua-mcp/tools/mcp/config_validation_server",
-                "--validator",
-                "/opt/joshua-mcp/config/joshua_validate_config",
-                "--inspector",
-                "/opt/joshua-mcp/config/joshua_inspect_config",
+                "/opt/joshua-mcp/tools/mcp/observation_server",
                 "--config-root",
                 "/configs",
                 "--ros-config",
@@ -1042,7 +1062,39 @@ class Runtime:
                 "--image-observer",
                 "/opt/joshua-mcp/" + IMAGE_OBSERVER,
             )
-        command, env = self.compose_command(state, "mcp-serve", extra, camera=camera)
+        service = "mcp-serve" if mode == "serve" else "mcp-decisions"
+        command, env = self.compose_command(state, service, extra, camera=camera)
+        if service == "mcp-decisions":
+            binary = TRACKING_BINARY if tracking_bag is not None else DECISIONS_BINARY
+            if not (self.state_dir / state["generation"] / binary).is_file():
+                if tracking_bag is not None:
+                    raise McpError(
+                        "Run prepare with the Decisions tracking demo present."
+                    )
+                raise McpError("Run prepare to build the Decisions tool.")
+            if not self.environ.get("OPENAI_API_KEY"):
+                raise McpError("Set OPENAI_API_KEY for the Decisions MCP server.")
+            command.append("/opt/joshua-mcp/" + binary)
+            if tracking_bag is not None:
+                bag = tracking_bag.resolve(strict=True)
+                if not bag.is_dir() or ":" in str(bag):
+                    raise McpError("Expected a ROS 2 bag directory.")
+                at = command.index(service)
+                command[at:at] = ["--volume", f"{bag}:/tracking-bag:ro"]
+                command.extend(["--tracking-bag", "/tracking-bag"])
+                preset = tracking_preset.resolve(strict=True)
+                if not preset.is_file() or ":" in str(preset):
+                    raise McpError("Expected a tracking preset file.")
+                at = command.index(service)
+                command[at:at] = ["--volume", f"{preset}:/tracking-preset.pbtxt:ro"]
+                command.extend(["--tracking-preset", "/tracking-preset.pbtxt"])
+            if observation_dir is not None:
+                directory = observation_dir.resolve(strict=True)
+                if not directory.is_dir() or ":" in str(directory):
+                    raise McpError("Invalid runtime observation directory.")
+                at = command.index(service)
+                command[at:at] = ["--volume", f"{directory}:/observations:ro"]
+                command.extend(["--observation-dir", "/observations"])
         name = command[command.index("--name") + 1]
         child = None
         previous = {}
@@ -1093,13 +1145,21 @@ def main(argv=None):
             ) from error
         return setup_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "serve", "doctor", "check"))
+    parser.add_argument(
+        "command",
+        choices=(
+            "prepare",
+            "serve",
+            "serve-decisions",
+            "doctor",
+            "check",
+        ),
+    )
     parser.add_argument("--stack", choices=STACKS, default="u22")
     parser.add_argument(
         "--root", type=Path, default=Path(__file__).resolve().parents[1]
     )
     parser.add_argument("--config-root", type=Path)
-    parser.add_argument("--config", help="Relative preset to validate during check")
     parser.add_argument("--ros-config", help="Relative camera preset (serve only)")
     parser.add_argument(
         "--camera-id", help="Configured IMAGE sensor identity (serve only)"
@@ -1113,7 +1173,24 @@ def main(argv=None):
         action="store_true",
         help="Explicitly rebuild the stack image during prepare",
     )
+    parser.add_argument(
+        "--observation-dir", type=Path, help="Runtime snapshots for serve-decisions"
+    )
+    parser.add_argument(
+        "--tracking-bag",
+        type=Path,
+        help="Replay a recorded bag with chat-controlled tracking",
+    )
+    parser.add_argument(
+        "--tracking-preset",
+        type=Path,
+        help="Topic bindings and calibration for --tracking-bag",
+    )
     args = parser.parse_args(argv)
+    if (
+        args.observation_dir or args.tracking_bag or args.tracking_preset
+    ) and args.command != "serve-decisions":
+        parser.error("Use serve-decisions for --observation-dir or --tracking-bag")
     if args.command != "serve" and any(
         value is not None
         for value in (args.ros_config, args.camera_id, args.runtime_container)
@@ -1129,10 +1206,17 @@ def main(argv=None):
             camera_id=args.camera_id,
             runtime_container=args.runtime_container,
         )
+    if args.command == "serve-decisions":
+        return runtime.serve(
+            mode=args.command,
+            observation_dir=args.observation_dir,
+            tracking_bag=args.tracking_bag,
+            tracking_preset=args.tracking_preset,
+        )
     if args.command == "prepare":
         result = runtime.prepare(rebuild_image=args.rebuild_image)
     elif args.command == "check":
-        result = runtime.check(args.config)
+        result = runtime.check()
     else:
         result = runtime.doctor()
         from mcp_setup import registration_status

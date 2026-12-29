@@ -24,6 +24,8 @@ cc_library(
         "//robot/board/factory:board_resolver",
         "//robot/board/feetech_bus:feetech_protocol",
         "//robot/board/joshua_wire:coordinator_policy",
+        "//robot/board/peripheral:board_resources",
+        "//robot/board/pin:pin_resource",
         "//robot/comm/factory:comm_config_validation",
         "//robot/comm/serial:serial_config_validation",
         "//robot/comm/serial:serial_device_identity",
@@ -35,6 +37,7 @@ cc_library(
         "@abseil-cpp//absl/status:status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
+        "@re2",
     ],
 )
 
@@ -128,5 +131,29 @@ cc_binary(
     deps = [
         ":inspection_cli",
         "@glog",
+    ],
+)
+
+cc_library(
+    name = "ros2_network",
+    srcs = ["ros2_network.cc"],
+    hdrs = ["ros2_network.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":validation",
+        "//config/proto:config_cc_proto",
+        "@abseil-cpp//absl/status:status",
+        "@abseil-cpp//absl/status:statusor",
+        "@glog",
+    ],
+)
+
+cc_test(
+    name = "ros2_network_test",
+    srcs = ["ros2_network_test.cc"],
+    deps = [
+        ":ros2_network",
+        "//config/proto:config_cc_proto",
+        "@googletest//:gtest_main",
     ],
 )

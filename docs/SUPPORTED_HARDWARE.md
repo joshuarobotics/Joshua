@@ -2,7 +2,11 @@
 
 The [hardware catalog](hardware_catalog/) contains one authoritative JSON file per
 device or board, including integration details and complete validation history.
+Integrated denotes implementation, Joshua-system validation, and review,
+not source presence or safety certification. Device software records use the
+same policy in [software](hardware_catalog/software/).
 See [catalog contribution guidance](hardware_catalog/AGENTS.md).
 
-MCP: `query_hardware_catalog()` lists devices; `view="history"` reads their tests.
-The original `list_supported_hardware` compatibility API remains available.
+CLI: `bazel run //tools:hardware_catalog_cli -- --query devices` lists devices;
+`--query history` reads their tests. Agents can also read
+`docs/hardware_catalog/*.json` directly.

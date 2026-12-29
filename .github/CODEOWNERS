@@ -37,11 +37,11 @@
 #
 # Enforced per-PR by hooks/codeowners_check.sh.
 # ---------------------------------------------------------------------------
-/.gemini/                  @hsmoon5458
 /.github/                  @hsmoon5458
 /ai/                       @hsmoon5458
 /assets/                   @hsmoon5458
 /config/                   @hsmoon5458
+/demos/                    @hsmoon5458
 /docker/                   @donegjookim @hsmoon5458
 /dockerfiles/              @donegjookim @hsmoon5458
 # Docs have multiple owners so reviews can be handled by any listed owner.
@@ -55,7 +55,6 @@
 /simulation/               @hsmoon5458
 /third_party/              @hsmoon5458
 /tools/                    @hsmoon5458
-/ui/                       @donegjookim @hsmoon5458
 /utils/                    @hsmoon5458
 
 # ---------------------------------------------------------------------------

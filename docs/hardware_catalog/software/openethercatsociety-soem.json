@@ -1,0 +1,47 @@
+{
+  "schema_version": 2,
+  "id": "openethercatsociety-soem",
+  "kind": "software",
+  "manufacturer": "Open EtherCAT Society",
+  "model": "SOEM",
+  "aliases": [],
+  "revisions": [],
+  "identifiers": {},
+  "capabilities": [
+    "ethercat-host"
+  ],
+  "specifications": [],
+  "integration": {
+    "status": "integrated",
+    "implemented": true,
+    "driver": "SOEM",
+    "implementations": [
+      "robot/comm/ethercat/soem_ethercat_backend.cc"
+    ],
+    "presets": [
+      "config/config_preset/example/am243_jw_ethercat_demo.pbtxt"
+    ],
+    "guide": "robot/comm/AGENTS.md",
+    "support_scope": "Joshua host EtherCAT backend dependency; distribution rights remain separate.",
+    "legacy_attestation": {
+      "basis": "Project owner confirmed existing integrated device software as verified and integrated; historical validation attestation, not a newly executed or independently reviewed test.",
+      "date": "2026-12-25",
+      "reference": "https://github.com/joshuarobotics/Joshua/pull/214",
+      "reviewed_by": "hsmoon5458",
+      "capabilities": [
+        "ethercat-host"
+      ]
+    }
+  },
+  "documentation": [],
+  "maintainers": [],
+  "category_details": {
+    "category": "Device communication",
+    "description": "Joshua host EtherCAT backend dependency; distribution rights remain separate."
+  },
+  "limitations": [
+    "Implementation references are not a reviewed Joshua-system validation; no qualifying evidence is recorded here."
+  ],
+  "validation_history": [],
+  "support_history": []
+}

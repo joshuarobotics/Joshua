@@ -42,6 +42,9 @@ contract for `config/`; child directories inherit it unless they add local rules
 - Preserve protobuf compatibility. Never reuse field numbers or enum values;
   reserve removed numbers and names. Explain changes to defaults or semantics
   and migrate the affected presets and consumers together.
+- Use `ai.action_policy.named` for named action replay. `LoadConfig` rejects
+  `ai.motor_policy` and `ai.named_action_policy` during parsing and points to
+  the replacement field. Comments and string values may contain either name.
 - Keep presets focused and reviewable. Start from the nearest relevant preset,
   keep hardware endpoints and operational limits explicit, and avoid unrelated
   formatting or configuration changes. Validation does not establish hardware
@@ -70,10 +73,6 @@ The protobuf config is the **single source of truth** for a robot setup. One
 policies, simulation backend — and the launcher instantiates ROS 2 nodes from
 it. If a value describes a particular robot, it belongs here, not in code.
 
-```bash
-bazel run //launcher:joshua_main -- --config config/config_preset/so100/sim_passive.pbtxt
-```
-
 > A preset may drive **real hardware** whatever it is named and whatever
 > `operation_mode` it declares. Read the preset before running it — see the
 > hardware-safety section of [AGENTS.md](../AGENTS.md).
@@ -95,26 +94,22 @@ support and hardware readiness were not checked. Exit 0 means parse and
 rejection; exit 2 means usage error; exit 3 means internal or output failure.
 The input must resolve to a regular file, and reading is bounded to 10 MiB.
 Symlinks to regular files work in standalone path mode. Parser failures include
-bounded, one-based line and column details in the JSON `message`. The MCP adapter
-uses the same executable with its opt-in `--config-root-fd FD` mode, which accepts
-only a relative reference below an inherited directory descriptor and rejects
-symlinks in every component. This command does not initialize nodes or
-drivers and does not open any device named by the config. It retains the current
-validator behavior, including acceptance of an empty config. For MCP use, see
-[the read-only stdio adapter](../tools/mcp/AGENTS.md).
+bounded, one-based line and column details in the JSON `message`. The optional
+`--config-root-fd FD` mode accepts only a relative reference below an inherited
+directory descriptor and rejects symlinks in every component. This command does
+not initialize nodes or drivers and does not open any device named by the
+config. It retains the current validator behavior, including acceptance of an
+empty config.
 
 `//config:joshua_inspect_config` supplies config-free `list_supported_components`
-and confined `list_devices`/`describe_device` operations through the MCP adapter.
+and offline `list_devices`/`describe_device` CLI operations inside Docker.
 Its metadata shares implementing factory tables and never invokes their
 creators. Device reports show declared configuration with compatibility and
-hardware readiness unverified. The inventory and report are bounded; see the
-[adapter guide](../tools/mcp/AGENTS.md) for identities and limits.
-The MCP adapter separately offers `list_supported_hardware` for
-[curated models](../docs/SUPPORTED_HARDWARE.md), including aliases, drivers,
-example presets, and intended support scope. `list_hardware_test_records`
-retrieves [historical runs](../docs/TESTED_HARDWARE.md) by stable hardware ID.
-Tests retain environments, measurements, and limitations separately from model
-metadata. Neither query establishes readiness or changes config validation.
+hardware readiness unverified. For hardware models and historical test runs,
+read `docs/hardware_catalog/*.json` or run `//tools:hardware_catalog_cli`
+(see [hardware catalog guidance](../docs/hardware_catalog/AGENTS.md)). For
+step-by-step hardware configuration and integration workflows, follow
+[joshua-guided-integration](../docs/skills/joshua-guided-integration/SKILL.md).
 
 ## Layout
 
@@ -428,6 +423,18 @@ for supported types, fixed conversion rules, JointState units and names, and
 hardware/model constraints. Unsupported message/driver combinations are rejected
 before hardware initialization; existing Float32 presets remain compatible.
 
+## Tracking endpoints
+
+For a Decisions operator goal in `MODE_TEST` with a matching STS3215 actuator
+or `sts3215_tick` calibration, the two model inputs are camera and encoder
+packets in that order. The encoder topic must
+resolve to one packet publisher on the same board node, board and channel as
+the named STS3215 actuator. The actuator must hold position on enable and
+accept one `FLOAT32` position command. Older test presets that paired another
+encoder or used velocity or torque topics must correct those bindings.
+An operator goal for a different actuator does not require STS3215 wiring.
+The application checks the running ROS graph separately.
+
 ## Actuator motion packets
 
 Trajectory actions use `action { joint { joint_name: "sts_motor_1" position: 2004 } }`.
@@ -500,3 +507,103 @@ supported publishers. See [observation outputs and timestamps](../ros2/AGENTS.md
 `general.ros2_log_mode` selects `ROS2_LOG_BOTH` (default), `ROS2_LOG_ROS`, or
 `ROS2_LOG_GLOG`. It controls C++ node `JOSHUA_LOG` calls; Python and direct driver
 logging are unchanged. See [logging behavior](../ros2/AGENTS.md#c-node-logging).
+
+## Host digital GPIO
+
+`HOST_GPIO` uses `host_gpio_config` with an exact `profile_id`/`profile_version`
+and named `pins`, each with a purpose, physical header position or qualified
+signal, direction, polarity and optional bias. Outputs require explicit logical
+`initial_value` and `shutdown_value`. The board API exposes digital pins separately
+from motor channels. Offline validation rejects pin conflicts (including aliases
+and different board names), power/ground/reserved pins and unsupported policies.
+
+See the [GPIO API and profile guide](../robot/board/host_gpio/README.md),
+[Pi 5 board example](config_preset/example/pi5_gpio.pbtxt) and
+[Orin Nano P3768 example](config_preset/example/orin_nano_gpio.pbtxt).
+These board-only examples do not launch a digital ROS node; device drivers use
+`BoardFactory::GetOrCreate` and `OpenDigitalPin`. Creating the board acquires real
+GPIO lines and applies initial output values. Host boards omit `comm`, firmware,
+protocol and motor channels. Existing MCU numeric pin configs remain unchanged.
+
+## ROS 2 discovery across computers
+
+Set `general.ros2_network` to configure discovery before Joshua initializes ROS.
+For example, on the computer that needs to discover a peer at `192.0.2.20`:
+
+```protobuf
+general {
+  # Keep the preset's existing operation_mode and other settings.
+  ros2_network {
+    domain_id: 0
+    discovery: STATIC_PEERS
+    peers: "192.0.2.20"
+    participant_scan_count: 32
+  }
+}
+```
+
+Use the other computer's actual LAN address in each preset. Each computer runs
+its own preset and local nodes. Reserve addresses in DHCP so peer addresses stay
+stable. Both sides need the same domain, compatible topic types and QoS, and
+reachable UDP ports. This config does not deploy processes to another computer.
+
+| Setting | Behavior |
+|---|---|
+| Block omitted / `INHERIT` | Preserve existing discovery environment. An explicitly supplied `domain_id` still overrides `ROS_DOMAIN_ID`. |
+| `AUTOMATIC` | Fast DDS discovery on the local subnet; requires multicast between computers. |
+| `LOCALHOST` | Fast DDS discovery restricted to this computer. |
+| `STATIC_PEERS` | Fast DDS unicast discovery to the configured IPv4 addresses and loopback, without multicast discovery. |
+| `domain_id` | Optional, 0–101. If omitted, inherit `ROS_DOMAIN_ID`, defaulting to 0. |
+| `participant_scan_count` | Static peers only; default 32, range 1–120. Probe participant IDs from zero through count minus one on each host. Domain 101 allows at most 54 to avoid Linux's default ephemeral ports. |
+
+Managed modes require `rmw_fastrtps_cpp`; `INHERIT` also permits other middleware.
+Peers must be unicast IPv4 addresses. Hostnames, IPv6, and discovery servers are
+not supported by managed modes. Empty peer lists and incompatible settings fail
+before node construction. An unavailable peer does not block launch.
+
+Explicit settings override the corresponding domain and localhost environment
+variables. Conflicting `RMW_IMPLEMENTATION`, `ROS_DISCOVERY_SERVER`,
+`ROS_SUPER_CLIENT`, `ROS_STATIC_PEERS`, or DDS profile files produce an error
+asking you to unset the variable or select `INHERIT`. Identical inherited Joshua
+profiles are reused. Generated profiles live until their owning launcher or
+standalone C++ node exits. Python nodes launched by `NodeManager` inherit its settings.
+Configure external ROS tools separately in their own environment.
+
+Participant IDs belong to DDS processes/contexts, not Joshua `node_id` values.
+Include ROS CLI processes in the scan range. Ports follow Fast DDS's standard
+mapping (`7410 + 250 * domain_id + 2 * participant_id` for discovery); changing
+the domain or scan range regenerates the profile. The scan range determines
+which remote participants can be contacted, not the maximum number of nodes
+Joshua will launch.
+
+## MCU pin-source wiring
+
+Teensy 4.1 and ESP32-DevKitC V4/WROOM-32 accept an optional board-level
+`pin_profile { id: "pjrc/teensy41" version: 1 }` or
+`espressif/esp32-devkitc-v4-wroom32`. Each STEP/DIR channel can use:
+
+```text
+step_dir { max_pulse_rate_hz: 1000 }
+step_dir_wiring {
+  step { signal: "LEFT.GPIO2" }
+  direction { firmware_pin: 3 }
+  enable { connector: "LEFT" header_pin: 6 }
+}
+```
+
+Teensy `LEFT`/`RIGHT` are component-side outer headers with USB at the top;
+positions 1..24 count from the USB end. ESP32 uses the documented J2/J3
+positions 1..19. Explicit native zero is valid. Resolution validates output
+capability, reserved pins, and ownership, then sends the existing numeric
+JoshuaWire configuration; firmware framing is unchanged. Mixing named wiring
+and legacy numeric pin fields is rejected. Existing numeric-only presets remain
+valid without a profile. These profiles claim only the listed connectors, not
+underside, USB-host, Ethernet or internal pads.
+
+
+### Named board peripherals
+
+Host GPIO boards also accept `Board.peripherals` entries with `name`, `purpose`
+and exactly one `pwm`, `spi`, `i2c` or `uart` configuration. Pin references use the
+same source catalog as digital GPIO. Validation resolves the entire board before
+I/O and rejects pin/channel collisions. See the [host API and settings](../robot/board/host_gpio/README.md#pwm-spi-i2c-and-uart).
