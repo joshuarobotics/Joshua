@@ -44,12 +44,21 @@ physical stop.
 
 `LibcameraCamera` keeps a single latest completed request slot populated by
 libcamera's `requestCompleted` callback and immediately requeues superseded
-requests. `RequestStop()` only sets an atomic flag without taking any mutex.
-`GetData()` waits on a `std::chrono::steady_clock` deadline (2 seconds, polling
-the stop flag every 50 ms) independently of RobotTime jumps, pauses, or read
-failures, and stamps accepted frames once with `RobotTime()` as a host receipt
-estimate. `Teardown()` stops the camera, disconnects the callback, clears
-requests, unmaps planes, and releases the device and `CameraManager`.
+requests. It records both the `RobotTime` estimate (via `TryRobotTime()`) and
+`std::chrono::steady_clock` host receipt time in `OnRequestComplete()`, storing
+the steady receipt in `sample_metadata.host_receipt_steady_ns` so
+`ObservationState::Record()` preserves frame freshness across delayed reads.
+Failed `RobotTime` reads return an error without substituting another clock.
+CPU reads from mapped DMA buffers are bracketed with `DMA_BUF_IOCTL_SYNC`
+(`DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ` before copying and
+`DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ` after copying, before requeueing).
+Error metadata is formatted before requeueing the request. `RequestStop()` only
+sets an atomic flag without taking any mutex. `GetData()` waits on a
+`std::chrono::steady_clock` deadline (default 2 seconds, polling the stop flag
+every 50 ms) independently of RobotTime jumps, pauses, or read failures.
+`Teardown()` stops the camera, disconnects the callback, clears requests,
+unmaps planes, and releases the device and `CameraManager`. Static config
+validation is shared through `libcamera_config.h` with `config/validation.cc`.
 `libcamera::formats::RGB888` (DRM `RG24`) carries `[B, G, R]` bytes, matching
 Joshua's `bgr8` packet convention.
 

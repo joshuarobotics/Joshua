@@ -16,6 +16,7 @@
 #include "robot/comm/serial/serial_config_validation.h"
 #include "robot/comm/serial/serial_device_identity.h"
 #include "robot/perception/audio/audio_config.h"
+#include "robot/perception/camera/libcamera_config.h"
 #include "ros2/utils/packet_parser.h"
 #include "utils/robot_time.h"
 #include "utils/status_macros.h"
@@ -143,18 +144,10 @@ absl::Status ValidateSensorConfig(const robot::perception::SinglePerception& sen
         return absl::InvalidArgumentError(
             absl::StrCat(owner, ": libcamera_config requires IMAGE sensor_type."));
       }
-      const auto& c = sensor.libcamera_config();
-      if (!c.width() || !c.height()) {
-        return absl::InvalidArgumentError(
-            absl::StrCat(owner, ": libcamera_config width and height must be positive."));
-      }
-      if (!c.fps() || c.fps() > 1000) {
-        return absl::InvalidArgumentError(
-            absl::StrCat(owner, ": libcamera_config.fps must be 1..1000."));
-      }
-      if (c.buffer_count() != 0 && (c.buffer_count() < 2 || c.buffer_count() > 16)) {
-        return absl::InvalidArgumentError(
-            absl::StrCat(owner, ": libcamera_config.buffer_count must be 0 or 2..16."));
+      const absl::Status status =
+          robot::perception::ValidateLibcameraConfig(sensor.libcamera_config());
+      if (!status.ok()) {
+        return absl::Status(status.code(), absl::StrCat(owner, ": ", status.message()));
       }
       return absl::OkStatus();
     }

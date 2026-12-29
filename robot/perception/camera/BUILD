@@ -38,6 +38,16 @@ cc_test(
 )
 
 cc_library(
+    name = "libcamera_config",
+    hdrs = ["libcamera_config.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//robot/perception/proto:perception_cc_proto",
+        "@abseil-cpp//absl/status:status",
+    ],
+)
+
+cc_library(
     name = "libcamera_camera",
     srcs = select({
         ":with_libcamera": ["libcamera_camera.cc"],
@@ -54,6 +64,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = select({
         ":with_libcamera": [
+            ":libcamera_config",
             "//robot/perception/interfaces:camera_interface",
             "//robot/perception/proto:perception_cc_proto",
             "//robot/perception/proto:perception_packet_cc_proto",
@@ -78,6 +89,7 @@ cc_test(
         ":libcamera_camera",
         "//robot/perception/proto:perception_cc_proto",
         "@abseil-cpp//absl/status:status",
+        "@abseil-cpp//absl/status:statusor",
         "@googletest//:gtest_main",
     ],
 )
