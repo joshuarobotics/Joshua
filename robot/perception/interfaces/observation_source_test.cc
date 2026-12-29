@@ -162,6 +162,26 @@ TEST(ObservationStateTest, MissingSourceTimingStaysUnavailableAndRestartChangesI
             restarted.Get(t).packet->sample_metadata().source_instance_id());
 }
 
+TEST(ObservationStateTest, DelayedImageReadUsesRecordedReceiptForFreshness) {
+  auto t = ObservationState::Clock::time_point{};
+  ObservationState state(50ms, t);
+  PerceptionPacket packet;
+  auto* image = packet.mutable_image();
+  image->set_width(1);
+  image->set_height(1);
+  image->set_channels(3);
+  image->set_encoding("bgr8");
+  image->set_data("bgr");
+  packet.mutable_sample_metadata()->set_host_receipt_steady_ns(10'000'000);
+  state.Record(packet, t + 100ms);
+  auto snapshot = state.Get(t + 100ms);
+  ASSERT_TRUE(snapshot.packet);
+  EXPECT_EQ(snapshot.packet->sample_metadata().host_receipt_steady_ns(), 10'000'000u);
+  EXPECT_FALSE(snapshot.packet->sample_metadata().has_host_receipt_unix_ns());
+  EXPECT_EQ(snapshot.health.state(), ObservationStatus::STALE);
+  EXPECT_EQ(snapshot.health.last_valid_age_ns(), 90'000'000u);
+}
+
 TEST(ObservationStateTest, MalformedImageCannotEstablishReadiness) {
   auto t = ObservationState::Clock::time_point{};
   ObservationState state(100ms, t);

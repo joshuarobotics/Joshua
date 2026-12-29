@@ -21,6 +21,7 @@
 #include "robot/comm/serial/serial_config_validation.h"
 #include "robot/comm/serial/serial_device_identity.h"
 #include "robot/perception/audio/audio_config.h"
+#include "robot/perception/camera/libcamera_config.h"
 #include "ros2/utils/packet_parser.h"
 #include "utils/robot_time.h"
 #include "utils/status_macros.h"
@@ -79,7 +80,8 @@ absl::Status ValidateSensorConfig(const robot::perception::SinglePerception& sen
       return absl::InvalidArgumentError(
           "Observation packets require UINT8_MULTI_ARRAY and a supported source");
     if (!p.observation_packet() &&
-        ((sensor.has_opencv_config() && p.ros2_data_type() != ros2::data_type::IMAGE) ||
+        (((sensor.has_opencv_config() || sensor.has_libcamera_config()) &&
+          p.ros2_data_type() != ros2::data_type::IMAGE) ||
          (sensor.has_lds01_config() && p.ros2_data_type() != ros2::data_type::POINTCLOUD2)))
       return absl::InvalidArgumentError("Observation output type does not match the source");
     if ((sensor.node().node_type() == ros2::node::CAMERA_PUBLISHER ||
@@ -142,6 +144,18 @@ absl::Status ValidateSensorConfig(const robot::perception::SinglePerception& sen
         return absl::InvalidArgumentError(
             absl::StrCat(owner, ": opencv_config.fourcc must contain exactly four characters"));
       return absl::OkStatus();
+    case SinglePerception::kLibcameraConfig: {
+      if (sensor.sensor_type() != SensorType::IMAGE) {
+        return absl::InvalidArgumentError(
+            absl::StrCat(owner, ": libcamera_config requires IMAGE sensor_type."));
+      }
+      const absl::Status status =
+          robot::perception::ValidateLibcameraConfig(sensor.libcamera_config());
+      if (!status.ok()) {
+        return absl::Status(status.code(), absl::StrCat(owner, ": ", status.message()));
+      }
+      return absl::OkStatus();
+    }
     case SinglePerception::kLds01Config:
       if (sensor.sensor_type() != SensorType::RANGE_SCAN) {
         return absl::InvalidArgumentError(
@@ -203,6 +217,7 @@ absl::StatusOr<DeviceResources> CollectSensorDependencies(
     case SinglePerception::kLds01Config:
       return DeviceResources{{}, {sensor.lds01_config().comm()}};
     case SinglePerception::kOpencvConfig:
+    case SinglePerception::kLibcameraConfig:
     case SinglePerception::kAlsaAudioConfig:
       return DeviceResources{};
     default:

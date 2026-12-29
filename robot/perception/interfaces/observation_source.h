@@ -108,6 +108,13 @@ class ObservationState {
                        std::get<2>(identity) != std::get<2>(scalar_identity_);
       have_scalar_ = true;
       scalar_identity_ = identity;
+    } else if (result->has_image() && result->sample_metadata().host_receipt_steady_ns() > 0) {
+      receipt = Clock::time_point(
+          std::chrono::nanoseconds(result->sample_metadata().host_receipt_steady_ns()));
+      if (result->sample_metadata().has_host_receipt_unix_ns())
+        receipt_unix_ns = result->sample_metadata().host_receipt_unix_ns();
+      else
+        receipt_unix_ns.reset();
     }
     const bool usable =
         !result->has_scalar() || (result->scalar().usable() && result->scalar().receipt_fresh() &&
