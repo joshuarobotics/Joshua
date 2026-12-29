@@ -4,26 +4,37 @@
   "kind": "board",
   "manufacturer": "Arduino",
   "model": "UNO",
-  "aliases": [],
-  "revisions": [],
+  "aliases": [
+    "Arduino Uno R3"
+  ],
+  "revisions": [
+    "R3"
+  ],
   "identifiers": {},
   "capabilities": [
-    "declared-schema-entry"
+    "uart",
+    "step-dir"
   ],
   "specifications": [],
   "integration": {
-    "status": "unsupported",
-    "driver": null,
-    "implementations": [],
-    "presets": [],
+    "status": "integrated",
+    "driver": "JoshuaWireBoard / ArduinoBoard",
+    "implementations": [
+      "robot/board/arduino/arduino_board.h"
+    ],
+    "presets": [
+      "config/config_preset/example/arduino_uno_stepper_demo.pbtxt"
+    ],
     "guide": "firmware/arduino/AGENTS.md",
-    "support_scope": "Declared in the schema but rejected by the host factory; no firmware image or upload target exists."
+    "support_scope": "JoshuaWire UART integration and native unit/PTY tests. No AVR cross-build artifact or physical Uno R3 run is retained in this catalog."
   },
   "documentation": [],
   "maintainers": [],
   "category_details": {
-    "mcu": null,
-    "transports": [],
+    "mcu": "ATmega328P",
+    "transports": [
+      "UART through USB CDC bridge"
+    ],
     "firmware_guides": [
       "firmware/arduino/AGENTS.md"
     ]

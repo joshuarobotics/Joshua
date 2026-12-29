@@ -20,6 +20,7 @@ void digitalWrite(uint8_t, uint8_t);
 unsigned long micros();
 unsigned long millis();
 constexpr int CORE_NUM_DIGITAL = 55;
+constexpr int NUM_DIGITAL_PINS = 20;
 inline bool digitalPinCanOutput(uint8_t pin) {
   return pin < 34;
 }

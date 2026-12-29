@@ -57,7 +57,7 @@ flash configuration, or running tests never authorizes uploading. Follow the
 | LP-AM243 HS-FS | [AM243 board guide](am243/AGENTS.md) — UART, TI-stack JW EtherCAT, SOES, and legacy vendor images |
 | Teensy 4.1 | [Teensy guide](teensy/41/AGENTS.md) — request-only and mixed-scalar images |
 | ESP32 DevKitC / esp32dev | [ESP32 guide](esp32/AGENTS.md) — UART image |
-| Arduino | [Arduino guide](arduino/AGENTS.md) — no image or upload target exists |
+| Arduino Uno R3 | [Arduino guide](arduino/AGENTS.md) — UART image |
 
 ### Toolchain environment
 
@@ -135,7 +135,7 @@ command payloads and EtherCAT layout. Vendor TI-demo metadata remains separate.
 | AM243 JW EtherCAT, TI stack | Software channel with watchdogs; no GPIO output | [AM243 EtherCAT profile](am243/joshua_dual_transport/AGENTS.md#opt-in-jw-ethercat-profile) |
 | Teensy 4.1 serial | STEP/DIR GPIO backend; native USB serial | [Teensy](teensy/41/AGENTS.md) |
 | ESP32 serial | STEP/DIR GPIO backend; UART/USB bridge | [ESP32](esp32/AGENTS.md) |
-| Arduino | Not started | [Arduino](arduino/AGENTS.md) |
+| Arduino Uno R3 serial | STEP/DIR GPIO backend; UART/USB CDC | [Arduino](arduino/AGENTS.md) |
 | AM243 vendor TI EtherCAT demo | Historical vendor bring-up metadata | [TI demo](am243/ti_ethercat_simple_demo_v1/AGENTS.md) |
 
 ## JoshuaWire serial
@@ -145,6 +145,7 @@ Build without flashing:
 ```bash
 pio run -d firmware/teensy/41 -e teensy41-serial
 pio run -d firmware/esp32 -e esp32-serial
+pio run -d firmware/arduino -e uno-serial
 firmware/am243/joshua_dual_transport/scripts/build.sh
 ```
 
@@ -211,7 +212,7 @@ firmware/
   testing/      # native-test Arduino substitute and shared firmware tests
   am243/        # TI demo metadata plus Joshua's dual-transport source overlay
   teensy/41/    # Joshua-owned firmware for the Teensy 4.1
-  arduino/      # not started — placeholder AGENTS.md only
+  arduino/      # Joshua-owned UART STEP/DIR firmware for Arduino Uno R3
   esp32/        # Joshua-owned UART STEP/DIR firmware
 ```
 

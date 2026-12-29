@@ -39,9 +39,10 @@ determines which actuator can use each channel.
 | `AM243` | [JoshuaWire over serial or paired message/cyclic EtherCAT](../robot/board/joshua_wire/joshua_wire_board.cc) | [Serial](../config/config_preset/example/am243_serial_demo.pbtxt), [JW EtherCAT](../config/config_preset/example/am243_jw_ethercat_demo.pbtxt); current AM243 channels are software-only, with no STEP/DIR GPIO output |
 | `TEENSY41` | [Serial JoshuaWire](../robot/board/teensy/teensy_board.h) | [Stepper preset](../config/config_preset/example/teensy_stepper_demo.pbtxt) |
 | `ESP32` | [Serial JoshuaWire](../robot/board/esp32/esp32_board.h) | [Stepper preset](../config/config_preset/example/esp32_stepper_demo.pbtxt) |
+| `ARDUINO_UNO` | [Serial JoshuaWire](../robot/board/arduino/arduino_board.h) | [Stepper preset](../config/config_preset/example/arduino_uno_stepper_demo.pbtxt) |
 | `MOCK` | [Test-only board](../robot/board/mock/mock_board.cc) | [Board factory tests](../robot/board/factory/board_factory_test.cc) |
 
-`ARDUINO_UNO` and `HOST_GPIO` appear in the
+`HOST_GPIO` appears in the
 [board schema](../robot/board/proto/board.proto), but the factory rejects them
 as unimplemented. A schema enum is not implementation or test evidence.
 For physical bring-up and firmware verification, use the

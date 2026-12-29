@@ -20,7 +20,7 @@ namespace {
 constexpr float kMaxMcuPosition = 2147483520.0f;
 
 bool SupportedBoard(BoardType type) {
-  return type == AM243 || type == TEENSY41 || type == ESP32;
+  return type == AM243 || type == TEENSY41 || type == ESP32 || type == ARDUINO_UNO;
 }
 const Channel* SelectedChannel(const Board& board, int index) {
   for (const auto& channel : board.channels()) {
@@ -193,8 +193,8 @@ absl::Status ValidateSerialOptions(const Board& board, const SerialValidationOpt
       board.comm().serial_config().port().empty() || board.comm().serial_config().baudrate() == 0 ||
       board.comm().serial_config().baudrate() > std::numeric_limits<int>::max()) {
     return absl::InvalidArgumentError(
-        "Select a named AM243/TEENSY41/ESP32 board with explicit JOSHUA_WIRE and SERIAL/MESSAGE "
-        "config.");
+        "Select a named AM243/TEENSY41/ESP32/ARDUINO_UNO board with explicit JOSHUA_WIRE and "
+        "SERIAL/MESSAGE config.");
   }
   ABSL_RETURN_IF_ERROR(robot::comm::ValidateSerialCommConfig(board.comm()));
   if (options.sessions < 1 || options.sessions > 10 || options.settle_ms < 0 ||

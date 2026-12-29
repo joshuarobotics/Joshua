@@ -7,6 +7,7 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "firmware/common/joshua_wire_commands.h"
+#include "robot/board/arduino/arduino_board.h"
 #include "robot/board/esp32/esp32_board.h"
 #include "robot/board/feetech_bus/feetech_bus_board.h"
 #include "robot/board/joshua_wire/joshua_wire_board.h"
@@ -32,7 +33,7 @@ static std::map<std::string, CachedBoard> g_boards;  // keyed by Board.name
 
 std::string JoshuaSerialPort(const robot::board::Board& config) {
   const auto type = config.board_type();
-  if ((type == AM243 || type == TEENSY41 || type == ESP32) &&
+  if ((type == AM243 || type == TEENSY41 || type == ESP32 || type == ARDUINO_UNO) &&
       config.comm().comm_type() == robot::comm::SERIAL &&
       config.comm().serial_config().message_adapter() == robot::comm::JOSHUA_WIRE)
     return config.comm().serial_config().port();
@@ -84,7 +85,9 @@ const std::vector<BoardImplementation>& BoardFactory::Implementations() {
       {ESP32,
        "installed",
        []() -> std::shared_ptr<BoardInterface> { return std::make_shared<Esp32Board>(); }},
-      {ARDUINO_UNO, "unimplemented", nullptr},
+      {ARDUINO_UNO,
+       "installed",
+       []() -> std::shared_ptr<BoardInterface> { return std::make_shared<ArduinoBoard>(); }},
       {HOST_GPIO, "unimplemented", nullptr}};
   return entries;
 }

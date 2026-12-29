@@ -278,7 +278,7 @@ TEST_P(FirmwareBindingTest, PinConflictRejectsSecondFunctionWithoutChangingFirst
 
 INSTANTIATE_TEST_SUITE_P(CurrentMcuBindings,
                          FirmwareBindingTest,
-                         ::testing::Values(AM243, TEENSY41, ESP32));
+                         ::testing::Values(AM243, TEENSY41, ESP32, ARDUINO_UNO));
 
 class FirmwareProtocolTest : public ::testing::Test {
  protected:

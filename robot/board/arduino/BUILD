@@ -1,0 +1,26 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+cc_library(
+    name = "arduino_board",
+    hdrs = ["arduino_board.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//robot/board/joshua_wire:joshua_wire_board",
+        "//robot/board/proto:board_cc_proto",
+    ],
+)
+
+cc_test(
+    name = "arduino_board_test",
+    srcs = ["arduino_board_test.cc"],
+    deps = [
+        ":arduino_board",
+        "//robot/board/joshua_wire/testing:board_config",
+        "//robot/board/joshua_wire/testing:fake_joshua_wire_transport",
+        "//robot/board/proto:board_cc_proto",
+        "//robot/comm/factory:comm_factory",
+        "//robot/comm/proto:comm_cc_proto",
+        "@abseil-cpp//absl/status:status",
+        "@googletest//:gtest_main",
+    ],
+)

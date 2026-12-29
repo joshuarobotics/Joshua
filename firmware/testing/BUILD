@@ -5,6 +5,7 @@ cc_library(
     testonly = True,
     hdrs = [
         "Arduino.h",
+        "EEPROM.h",
         "Entropy.h",
         "esp_system.h",
     ],

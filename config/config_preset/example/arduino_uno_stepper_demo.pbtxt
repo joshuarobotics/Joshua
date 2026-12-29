@@ -1,0 +1,88 @@
+# Single NEMA17 stepper on an Arduino Uno R3 (TB6600 or any STEP/DIR driver)
+# via JoshuaWire 0.2.0 / revision 4 over UART/USB-serial.
+#
+# Revision-4 host and firmware migrate together. Flashing and physical
+# verification are separate deliberate steps; review the wiring before use.
+#
+# Launch:
+#   bazel run //launcher:joshua_main -- \
+#     --config=config/config_preset/example/arduino_uno_stepper_demo.pbtxt
+#
+# Topic uses Float32 on /arduino_uno_stepper_1/position, in degrees, valid
+# range [0, 360] (stepper_config converts to native steps before it reaches
+# the wire). Bool on /arduino_uno_stepper_1/torque controls holding torque.
+
+general {
+  operation_mode: MODE_TEST
+  robot_type: ROBOT_TYPE_MANIPULATOR_ARM
+  name: "arduino_uno_stepper_demo"
+  id: 33
+}
+
+robot {
+  boards {
+    name: "arduino_uno_stepper_bus"
+    board_type: ARDUINO_UNO
+    protocol: JOSHUA_WIRE
+    comm {
+      comm_type: SERIAL
+      transport_type: MESSAGE
+      serial_config {
+        port: "/dev/ttyACM0"
+        baudrate: 115200
+        message_adapter: JOSHUA_WIRE
+        post_open_settle_ms: 2000
+      }
+    }
+    firmware {
+      min_proto_version: 4
+    }
+    channels {
+      index: 0
+      drive: STEP_DIR
+      step_dir {
+        max_pulse_rate_hz: 4000
+        invert_dir: false
+        enable_active_low: true
+        step_pin: 2
+        dir_pin: 3
+        enable_pin: 4
+        step_pulse_width_us: 20
+      }
+    }
+  }
+  actions {
+    single_actions {
+      node {
+        id: 1
+        node_type: ACTUATOR_SUBSCRIBER
+        qos_setting { depth: 10 }
+        subscriptions {
+          ros2_data_type: FLOAT32
+          topic: "arduino_uno_stepper_1/position"
+        }
+        subscriptions {
+          ros2_data_type: BOOL
+          topic: "arduino_uno_stepper_1/torque"
+        }
+      }
+      action_type: ACTUATOR
+      actuator {
+        actuator_name: "arduino_uno_stepper_1"
+        id: 1
+        motor_type: MOTOR_STEPPER_NEMA17
+        board_name: "arduino_uno_stepper_bus"
+        channel: 0
+        physical_lower_limit: 0
+        physical_upper_limit: 360
+        operational_lower_limit: 0
+        operational_upper_limit: 360
+        stepper_config {
+          steps_per_degree: 8.888889
+          gear_ratio: 1.0
+          idle_position: 0
+        }
+      }
+    }
+  }
+}

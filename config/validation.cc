@@ -484,7 +484,8 @@ absl::Status ValidateConfig(const config::Config& config) {
       if (board.comm().comm_type() != robot::comm::SERIAL ||
           board.comm().transport_type() != robot::comm::FRAME_STREAM ||
           (board.board_type() != robot::board::TEENSY41 &&
-           board.board_type() != robot::board::ESP32 && board.board_type() != robot::board::AM243))
+           board.board_type() != robot::board::ESP32 && board.board_type() != robot::board::AM243 &&
+           board.board_type() != robot::board::ARDUINO_UNO))
         return absl::InvalidArgumentError(
             "JoshuaWire host policy requires a Joshua FRAME_STREAM board");
       ABSL_RETURN_IF_ERROR(robot::board::ValidateCoordinatorPolicy(
