@@ -155,6 +155,15 @@ Inference message types
 maps a configured type to its ROS message class. Extend `ROS2_TYPE_MAPPING`
 alongside the enum and check that the observation decoder supports the payload.
 
+Sensor ownership
+----------------
+
+Each standalone sensor node owns one independent source and can publish multiple
+topics. [Config validation](../config/AGENTS.md) enforces this before node
+construction. Each camera gets its own process, so a libcamera driver can own
+its CameraManager. One position node can read multiple STS3215 channels on the
+same bus. Shared boards keep their own command and feedback lifecycle.
+
 Position publishing
 -------------------
 `position_publisher.cc` is the standalone node for `POSITION_PUBLISHER` entries.
