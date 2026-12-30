@@ -89,6 +89,15 @@ cc_binary(
 )
 
 py_test(
+    name = "activate_test",
+    srcs = [
+        "activate.py",
+        "activate_test.py",
+    ],
+    deps = ["//ros2/utils:ros_python_paths_py"],
+)
+
+py_test(
     name = "launch_test",
     srcs = ["launch_test.py"],
     args = [

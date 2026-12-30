@@ -11,7 +11,9 @@
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
+#include <vector>
 
+#include "config/config_utils.h"
 #include "google/protobuf/struct.pb.h"
 #include "google/protobuf/util/json_util.h"
 #include "gtest/gtest.h"
@@ -45,6 +47,22 @@ class NodeManagerTest : public testing::Test {
     return {std::chrono::milliseconds(100),
             std::chrono::milliseconds(300),
             std::chrono::milliseconds(1000)};
+  }
+  auto InstallNodeFixture(const std::filesystem::path& root, const std::string& executable) {
+    const auto ros2 = root / "_main" / "ros2";
+    std::filesystem::create_directories(ros2);
+    std::filesystem::create_symlink(fixture_, ros2 / "ros2_node_wrapper.sh");
+    std::filesystem::create_symlink(fixture_, ros2 / executable);
+    const char* previous = std::getenv("RUNFILES_DIR");
+    const std::string saved = previous ? previous : "";
+    if (setenv("RUNFILES_DIR", root.c_str(), 1) != 0)
+      throw std::runtime_error("Cannot install test runfiles");
+    return joshua::ScopeExit([saved, restore = previous != nullptr] {
+      if (restore)
+        setenv("RUNFILES_DIR", saved.c_str(), 1);
+      else
+        unsetenv("RUNFILES_DIR");
+    });
   }
   std::string fixture_;
 };
@@ -109,7 +127,8 @@ TEST_F(NodeManagerTest, OneManagerOwnsTheLauncherProcess) {
 }
 
 TEST_F(NodeManagerTest, OwnsAndRestoresSignalHandlers) {
-  struct sigaction before{}, after{};
+  struct sigaction before {};
+  struct sigaction after {};
   ASSERT_EQ(sigaction(SIGINT, nullptr, &before), 0);
   {
     NodeManager manager;
@@ -162,9 +181,7 @@ TEST_F(NodeManagerTest, PassiveObservationRetainsApplicationExitAndPreventsLater
   const std::filesystem::path root(directory);
   joshua::ScopeExit remove_directory([&] { std::filesystem::remove_all(root); });
   const auto config_path = root / "config.pbtxt";
-  {
-    std::ofstream file(config_path);
-  }
+  { std::ofstream file(config_path); }
   NodeManager manager(config_path.string());
   ASSERT_TRUE(manager.Initialize().ok());
   ASSERT_TRUE(manager.ConfigureObservation(directory, "").ok());
@@ -235,27 +252,78 @@ TEST_F(NodeManagerTest, PartialStartupFailureCanRollBackEveryStartedJob) {
   for (const auto& state : manager.GetNodeStatus()) EXPECT_TRUE(state.reaped);
 }
 
+TEST_F(NodeManagerTest, ControlLaunchUsesTheValidatedPresetAfterSourceReplacement) {
+  const auto root = std::filesystem::path(std::getenv("TEST_TMPDIR")) / "control";
+  auto runfiles = InstallNodeFixture(root, "board_pubsub");
+  std::filesystem::create_symlink(fixture_, root / "manager");
+  std::filesystem::create_symlink(fixture_, root / "activate");
+  const auto path = root / "source.pbtxt";
+  const auto model = root / "arm.urdf";
+  std::ofstream(model) << "<robot/>";
+  std::ofstream(path) << R"pb(
+    general { operation_mode: MODE_TEST }
+    robot {
+      trajectories { single_trajectories { node { id: 1 node_type: BOARD_PUBSUB } } }
+      boards {
+        name: "bus"
+        board_type: MOCK
+        channels { index: 1 drive: SERVO_BUS_UART }
+      }
+      joint_control {
+        update_rate_hz: 100
+        joints {
+          actuator_name: "wrist"
+          motor_type: MOTOR_STS3215
+          board_name: "bus"
+          channel: 1
+          operational_upper_limit: 2048
+          sts3215_config { move_speed: 100 }
+        }
+      }
+    }
+  )pb";
+  std::filesystem::path directory;
+  {
+    NodeManager manager(path.string());
+    ASSERT_TRUE(manager.Initialize().ok());
+    std::ofstream(root / "replacement") << "general { operation_mode: MODE_TEST }";
+    std::filesystem::rename(root / "replacement", path);
+    ASSERT_TRUE(manager.LaunchAllNodes(model.string(), root.string()).ok());
+    const auto states = manager.GetNodeStatus();
+    ASSERT_EQ(states.size(), 3);
+    auto read_arguments = [](pid_t pid) {
+      std::ifstream file("/proc/" + std::to_string(pid) + "/cmdline");
+      std::vector<std::string> arguments;
+      for (std::string arg; std::getline(file, arg, '\0');) arguments.push_back(arg);
+      return arguments;
+    };
+    ASSERT_EQ(states[0].node_type, "manager");
+    ASSERT_EQ(states[1].node_type, "board_pubsub");
+    const auto control = read_arguments(states[0].pid);
+    const auto legacy = read_arguments(states[1].pid);
+    ASSERT_EQ(control.size(), 4);
+    ASSERT_FALSE(legacy.empty());
+    const auto& preset = control[1];
+    EXPECT_EQ(legacy.back(), preset);
+    directory = std::filesystem::path(preset).parent_path();
+    EXPECT_NE(directory, root);
+    EXPECT_EQ(std::filesystem::path(control[2]).parent_path(), directory);
+    auto snapshot = config::config_util::LoadConfig(preset);
+    ASSERT_TRUE(snapshot.ok()) << snapshot.status();
+    EXPECT_EQ(snapshot->SerializeAsString(), manager.config().SerializeAsString());
+    EXPECT_EQ(manager.config_path(), path.string());
+    EXPECT_TRUE(manager.Shutdown(FastShutdown()).ok());
+  }
+  EXPECT_FALSE(std::filesystem::exists(directory));
+}
+
 TEST_F(NodeManagerTest, ConfiguredStartupFailureAutomaticallyRollsBackEveryStartedJob) {
   char pattern[] = "/tmp/joshua-manager-startup-XXXXXX";
   const auto* directory = mkdtemp(pattern);
   ASSERT_NE(directory, nullptr);
   const std::filesystem::path root(directory);
   joshua::ScopeExit remove_directory([&] { std::filesystem::remove_all(root); });
-  const char* previous_runfiles = std::getenv("RUNFILES_DIR");
-  const bool had_runfiles = previous_runfiles != nullptr;
-  const std::string saved_runfiles = previous_runfiles ? previous_runfiles : "";
-  joshua::ScopeExit restore_runfiles([&] {
-    if (had_runfiles)
-      setenv("RUNFILES_DIR", saved_runfiles.c_str(), 1);
-    else
-      unsetenv("RUNFILES_DIR");
-  });
-  const auto ros2 = root / "_main" / "ros2";
-  std::filesystem::create_directories(ros2);
-  // Resolve only the test child, with no ROS node or hardware executable involved.
-  std::filesystem::create_symlink(fixture_, ros2 / "ros2_node_wrapper.sh");
-  std::filesystem::create_symlink(fixture_, ros2 / "camera_publisher");
-  ASSERT_EQ(setenv("RUNFILES_DIR", directory, 1), 0);
+  auto runfiles = InstallNodeFixture(root, "camera_publisher");
   const auto config_path = root / "config.pbtxt";
   {
     std::ofstream file(config_path);
@@ -290,21 +358,7 @@ TEST_F(NodeManagerTest, BoardPubSubResolvesItsExecutableAndNodeName) {
   ASSERT_NE(directory, nullptr);
   const std::filesystem::path root(directory);
   joshua::ScopeExit remove_directory([&] { std::filesystem::remove_all(root); });
-  const char* previous_runfiles = std::getenv("RUNFILES_DIR");
-  const bool had_runfiles = previous_runfiles != nullptr;
-  const std::string saved_runfiles = previous_runfiles ? previous_runfiles : "";
-  joshua::ScopeExit restore_runfiles([&] {
-    if (had_runfiles)
-      setenv("RUNFILES_DIR", saved_runfiles.c_str(), 1);
-    else
-      unsetenv("RUNFILES_DIR");
-  });
-  const auto ros2 = root / "_main" / "ros2";
-  std::filesystem::create_directories(ros2);
-  // Resolve only the readiness fixture, never a production hardware executable.
-  std::filesystem::create_symlink(fixture_, ros2 / "ros2_node_wrapper.sh");
-  std::filesystem::create_symlink(fixture_, ros2 / "board_pubsub");
-  ASSERT_EQ(setenv("RUNFILES_DIR", directory, 1), 0);
+  auto runfiles = InstallNodeFixture(root, "board_pubsub");
   const auto config_path = root / "config.pbtxt";
   {
     std::ofstream file(config_path);

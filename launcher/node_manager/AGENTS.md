@@ -68,18 +68,24 @@ executables before launch. Use only a trusted installation.
 
 | Job | Backend invocation | Completion |
 | --- | --- | --- |
-| `joint_control` | `manager PRESET MODEL DIRECTORY` | Sends `R` on `JOSHUA_READY_FD` after model validation, then runs for the life of the graph |
-| `joint_control_startup` | `activate DIRECTORY` | Sends `R` on `JOSHUA_READY_FD` after admission, then exits successfully |
+| `joint_control` | `manager PRESET MODEL DIRECTORY` | Sends `R` on `JOSHUA_READY_FD` after mapping succeeds, before executing the long-lived Controller Manager |
+| `joint_control_startup` | `activate DIRECTORY` | Sends `R` on `JOSHUA_READY_FD` after controller admission and fresh feedback, then exits successfully |
 
-NodeManager creates a private directory per launch, retains it for the
-process lifetime and removes it after shutdown. It starts the manager first.
-Only after the manager validates the model and preset can the other jobs
-start and access devices. Both stages share the 30-second readiness deadline,
-rollback and process group rules. Passive observation counts both control
-jobs and retains the successful activation exit. Keep controller selection,
-interactions with the control engine and the first sample check in the
-[backend](../../ros2/AGENTS.md#launch-coordinated-joint-control).
-Independent sensor jobs keep their normal readiness contract.
+For coordinated control, NodeManager serializes the validated protobuf to
+`preset.pbtxt` and copies the resolved model to `model.urdf` in a private
+directory. The mapper, hardware plugin and other configured nodes receive
+the same preset. Relative paths inside the preset keep their launch working
+directory. Observation retains the original path. NodeManager removes the
+directory and generated files after shutdown. Launches without coordinated
+control continue to pass the original path to children.
+
+The first signal releases the remaining jobs to start. Hardware activation
+and feedback validation belong to the
+[backend](../../ros2/AGENTS.md#launch-coordinated-joint-control) and can
+still fail. Graph readiness requires the second signal and all other
+required jobs to pass their startup checks. Both stages share the 30-second
+deadline, rollback and process group rules. Passive observation counts both
+control jobs and retains the successful activation exit.
 
 ## Process ownership
 

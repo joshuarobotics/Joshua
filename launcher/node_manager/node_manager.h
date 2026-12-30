@@ -119,10 +119,10 @@ class NodeManager {
   absl::StatusOr<LaunchSpec> BuildNodeLaunchSpec(ros2::node::NodeType type,
                                                  uint32_t id,
                                                  const std::string& name) const;
-  absl::Status PrepareControlJobs(const std::string& control_model,
-                                  const std::string& control_backend_dir,
-                                  LaunchSpec& manager,
-                                  std::vector<LaunchSpec>& specs);
+  absl::StatusOr<std::string> PrepareLaunchInputs(const std::string& control_model,
+                                                  const std::string& control_backend_dir,
+                                                  LaunchSpec& manager,
+                                                  LaunchSpec& activate);
   absl::Status AwaitReadyUntil(std::chrono::steady_clock::time_point deadline);
   absl::Status GetTopicsForNode(uint32_t id,
                                 std::vector<std::string>& publishers,

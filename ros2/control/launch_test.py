@@ -107,7 +107,7 @@ class ControlLaunchTest(unittest.TestCase):
         self.assertTrue(future.done(), path)
         return future.result()
 
-    def observe_states(self):
+    def observe_states(self, depth=10):
         os.environ.update(self.ros_env)
         rclpy.init(args=[])
         self.addCleanup(rclpy.try_shutdown)
@@ -118,12 +118,26 @@ class ControlLaunchTest(unittest.TestCase):
             JointState,
             "/joint_states",
             lambda msg: states.append(dict(zip(msg.name, msg.position))),
-            10,
+            depth,
         )
         return states
 
+    def drive(self, commands, states, wrist):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            commands.publish(Float64MultiArray(data=[wrist, 1.25]))
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+            if (
+                states
+                and abs(states[-1]["wrist"] - wrist) < 1e-6
+                and abs(states[-1]["elbow"] - 1.25) < 1e-6
+            ):
+                break
+        else:
+            self.fail(self.log.read_text())
+
     def test_full_loop_claims_shutdown_and_restart(self):
-        states = self.observe_states()
+        states = self.observe_states(depth=1)
         commands = self.node.create_publisher(
             Float64MultiArray, "/position_controller/commands", 1
         )
@@ -144,33 +158,43 @@ class ControlLaunchTest(unittest.TestCase):
         self.assertCountEqual(
             claims["position_controller"], ["wrist/position", "elbow/position"]
         )
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            commands.publish(Float64MultiArray(data=[0.5, 1.25]))
-            rclpy.spin_once(self.node, timeout_sec=0.05)
-            if (
-                states
-                and abs(states[-1]["wrist"] - 0.5) < 1e-6
-                and abs(states[-1]["elbow"] - 1.25) < 1e-6
-            ):
-                break
-        else:
-            self.fail(self.log.read_text())
+        self.drive(commands, states, 0.5)
         self.check_competing_claim()
         self.stop(self.process)
         self.assertEqual(self.process.returncode, 0, self.log.read_text())
         self.assert_reaped()
+        deadline = time.monotonic() + 3
+        while commands.get_subscription_count() and time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        self.assertEqual(commands.get_subscription_count(), 0)
         commands.publish(Float64MultiArray(data=[0.6, 1.1]))
-        self.start()
+        slow = self.root / "slow.pbtxt"
+        slow.write_text(
+            ARM.with_suffix(".pbtxt")
+            .read_text()
+            .replace("update_rate_hz: 100", "update_rate_hz: 1")
+        )
+        self.start(preset=slow)
+        self.wait_for("Received first complete joint state")
+        deadline = time.monotonic() + 5
+        while not commands.get_subscription_count() and time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.02)
+        self.assertEqual(commands.get_subscription_count(), 1)
+        commands.publish(Float64MultiArray(data=[0.7, 1.2]))
+        controllers = self.call(ListControllers, "list_controllers").controller
+        self.assertEqual(
+            {c.name: c.state for c in controllers}["position_controller"], "inactive"
+        )
         self.wait_for("Node startup checks completed")
         states.clear()
-        deadline = time.monotonic() + 4
-        while len(states) < 20 and time.monotonic() < deadline:
+        deadline = time.monotonic() + 6
+        while len(states) < 4 and time.monotonic() < deadline:
             rclpy.spin_once(self.node, timeout_sec=0.1)
-        self.assertGreaterEqual(len(states), 20, self.log.read_text())
-        for state in states[-10:]:
+        self.assertGreaterEqual(len(states), 4, self.log.read_text())
+        for state in states[-3:]:
             self.assertAlmostEqual(state["wrist"], 0.0)
             self.assertAlmostEqual(state["elbow"], math.pi / 4)
+        self.drive(commands, states, 0.8)
         self.stop(self.process)
         self.assertEqual(self.process.returncode, 0, self.log.read_text())
         self.assert_reaped()
@@ -291,6 +315,42 @@ class ControlLaunchTest(unittest.TestCase):
         mapper.rename(self.backend / "map_joint_control.real")
         mapper.write_text('#!/bin/bash\nset -eu\n"$0.real" "$@"\n' + edit + "\n")
         mapper.chmod(0o755)
+
+    def test_source_replacement_after_mapping_does_not_change_the_board(self):
+        preset = self.root / "source.pbtxt"
+        preset.write_text(ARM.with_suffix(".pbtxt").read_text())
+        self.env["ORIGINAL_PRESET"] = str(preset)
+        self.change_generated_parameters(
+            """test "$1" != "$ORIGINAL_PRESET"
+test "$1" = "$JOSHUA_CONTROL_CONFIG"
+test "$2" = "$(dirname "$1")/model.urdf"
+sed -i 's/arm_bus/other_bus/g' "$ORIGINAL_PRESET"
+echo "Snapshot $1" """
+        )
+        self.start(preset=preset)
+        log = self.wait_for("Node startup checks completed")
+        self.assertIn("other_bus", preset.read_text())
+        snapshot = Path(re.search(r"Snapshot (\S+)", log)[1])
+        self.assertIn("arm_bus", snapshot.read_text())
+        self.stop(self.process)
+        self.assertFalse(snapshot.parent.exists())
+
+    def test_stale_feedback_during_startup_rolls_back(self):
+        self.change_generated_parameters(
+            """cat >> "$3/controllers.yaml" <<'YAML'
+joint_state_broadcaster:
+  ros__parameters:
+    update_rate: 1
+YAML"""
+        )
+        self.start()
+        self.assertNotEqual(self.process.wait(timeout=18), 0)
+        log = self.log.read_text()
+        self.assertIn("Received first complete joint state", log)
+        self.assertIn("Stale joint feedback", log)
+        self.assertNotIn("Node startup checks completed", log)
+        self.assertIn("Successful 'shutdown' of hardware", log)
+        self.assert_reaped()
 
     def test_failed_controller_activation_rolls_back_broadcaster_and_hardware(self):
         self.change_generated_parameters(
