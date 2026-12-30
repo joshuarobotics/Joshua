@@ -52,6 +52,7 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   void ResetClaims();
   bool Check(const absl::Status& status);
   bool CheckSession();
+  bool CanStart() const;
   hardware_interface::return_type FinishCycle(const absl::Status& status);
   hardware_interface::CallbackReturn Release();
 

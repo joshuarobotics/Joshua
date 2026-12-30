@@ -131,6 +131,12 @@ absl::Status PositionGroup::Write(const std::vector<double>& positions_rad) {
   return absl::OkStatus();
 }
 
+absl::Status PositionGroup::Inhibit(const absl::Status& cause) {
+  if (state_ != State::kInactive && state_ != State::kActive)
+    return absl::FailedPreconditionError("Group is not operational");
+  return Fault(cause.ok() ? absl::InvalidArgumentError("Inhibition requires a failure") : cause);
+}
+
 absl::Status PositionGroup::Fault(const absl::Status& cause, bool restart) {
   const auto attempts = enabled_;
   const auto stop = Disarm();

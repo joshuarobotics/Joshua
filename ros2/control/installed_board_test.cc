@@ -10,7 +10,9 @@
 #include "hardware_interface/resource_manager.hpp"
 #include "rclcpp/rclcpp.hpp"
 
-class InstalledBoardTest : public testing::TestWithParam<bool> {};
+enum class Fault { kPartial, kOverdue, kAbandonedStop };
+
+class InstalledBoardTest : public testing::TestWithParam<Fault> {};
 
 TEST_P(InstalledBoardTest, FaultWithdrawsThePackagedBoard) {
   std::ifstream input("robot.urdf");
@@ -33,7 +35,7 @@ TEST_P(InstalledBoardTest, FaultWithdrawsThePackagedBoard) {
   const rclcpp::Time time(0);
   const rclcpp::Duration period(0, 10000000);
   ASSERT_EQ(manager.read(time, period).result, hardware_interface::return_type::OK);
-  if (!GetParam()) {
+  if (GetParam() == Fault::kPartial) {
     ASSERT_TRUE(wrist.set_value(0.5));
     ASSERT_TRUE(elbow.set_value(1.25));
     ASSERT_EQ(manager.write(time, period).result, hardware_interface::return_type::OK);
@@ -43,9 +45,15 @@ TEST_P(InstalledBoardTest, FaultWithdrawsThePackagedBoard) {
   }
 
   ASSERT_TRUE(wrist.set_value(0.25));
-  if (GetParam()) {
+  if (GetParam() == Fault::kOverdue) {
     ASSERT_TRUE(elbow.set_value(1.25));
     std::this_thread::sleep_for(std::chrono::milliseconds(12));
+  } else if (GetParam() == Fault::kAbandonedStop) {
+    ASSERT_TRUE(manager.prepare_command_mode_switch({}, {"elbow/position"}));
+    ASSERT_EQ(manager.write(time, period).result, hardware_interface::return_type::OK);
+    ASSERT_EQ(manager.read(time, period).result, hardware_interface::return_type::OK);
+    ASSERT_TRUE(wrist.set_value(0.6));
+    ASSERT_TRUE(elbow.set_value(1.25));
   }
   const auto fault = manager.write(time, period);
   EXPECT_EQ(fault.result, hardware_interface::return_type::ERROR);
@@ -54,4 +62,6 @@ TEST_P(InstalledBoardTest, FaultWithdrawsThePackagedBoard) {
   EXPECT_FALSE(manager.command_interface_is_available("elbow/position"));
 }
 
-INSTANTIATE_TEST_SUITE_P(PartialAndOverdue, InstalledBoardTest, testing::Bool());
+INSTANTIATE_TEST_SUITE_P(Faults,
+                         InstalledBoardTest,
+                         testing::Values(Fault::kPartial, Fault::kOverdue, Fault::kAbandonedStop));

@@ -47,9 +47,9 @@ class PackageMetadataTest(unittest.TestCase):
                 str(root / "opt/ros/jazzy") + ":" + env["AMENT_PREFIX_PATH"]
             )
             env["JOSHUA_CONTROL_CONFIG"] = str(preset)
-            for overdue in (False, True):
+            for index, fault in enumerate(("partial", "overdue", "abandoned_stop")):
                 result = subprocess.run(
-                    [Path(sys.argv[2]).absolute(), f"--gtest_filter=*/{int(overdue)}"],
+                    [Path(sys.argv[2]).absolute(), f"--gtest_filter=*/{index}"],
                     cwd=output,
                     env=env,
                     text=True,
@@ -58,12 +58,14 @@ class PackageMetadataTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertIn("mock cycle failed", result.stdout)
-                samples = {} if overdue else {1: (10000, 10)}
+                if fault == "abandoned_stop":
+                    self.assertIn("Controller stop did not complete", result.stdout)
+                samples = {} if fault == "overdue" else {1: (10000, 10)}
                 report = mock_timing_report(samples, {}, result.stdout)
                 self.assertTrue(report["terminal_fault"])
                 self.assertEqual(report["samples"], len(samples) + 1)
                 self.assertEqual(report["missing_samples"], 0)
-                if overdue:
+                if fault == "overdue":
                     self.assertIsNone(report["absolute_start_jitter_us"])
                     self.assertEqual(report["missed_deadlines"], 1)
                     self.assertGreaterEqual(report["duration_us"]["max"], 10000)

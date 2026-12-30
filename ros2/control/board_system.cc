@@ -225,6 +225,11 @@ CallbackReturn BoardSystem::on_error(const rclcpp_lifecycle::State&) {
   return Release();
 }
 
+bool BoardSystem::CanStart() const {
+  return active_ && (!control_fault_ || !control_fault_->load()) &&
+         (group_->state() == State::kInactive || group_->state() == State::kActive);
+}
+
 return_type BoardSystem::prepare_command_mode_switch(const std::vector<std::string>& start,
                                                      const std::vector<std::string>& stop) {
   std::lock_guard lock(session_mutex_);
@@ -233,7 +238,7 @@ return_type BoardSystem::prepare_command_mode_switch(const std::vector<std::stri
     joint.stopping = std::find(stop.begin(), stop.end(), joint.key) != stop.end();
     start_prepared_ |= std::find(start.begin(), start.end(), joint.key) != start.end();
   }
-  if (start_prepared_ && (!active_ || (control_fault_ && control_fault_->load()))) {
+  if (start_prepared_ && !CanStart()) {
     start_prepared_ = false;
     return return_type::ERROR;
   }
@@ -250,8 +255,8 @@ return_type BoardSystem::perform_command_mode_switch(const std::vector<std::stri
   for (auto& joint : joints_) {
     joint.stopping = false;
     const bool starting = std::find(start.begin(), start.end(), joint.key) != start.end();
-    if (starting && !active_) {
-      Check(absl::FailedPreconditionError("Board inactive during controller start"));
+    if (starting && !CanStart()) {
+      Check(absl::FailedPreconditionError("Board unavailable during controller start"));
       return return_type::ERROR;
     }
     if (starting || std::find(stop.begin(), stop.end(), joint.key) != stop.end()) {
@@ -290,7 +295,8 @@ return_type BoardSystem::write(const rclcpp::Time&, const rclcpp::Duration&) {
   if (group_->state() == State::kInactive) {
     if (std::all_of(
             joints_.begin(), joints_.end(), [](const Joint& joint) { return joint.claimed; }))
-      return FinishCycle(absl::FailedPreconditionError("Controller stop did not complete"));
+      return FinishCycle(
+          group_->Inhibit(absl::FailedPreconditionError("Controller stop did not complete")));
     pending_interval_us_.reset();
     return return_type::OK;
   }

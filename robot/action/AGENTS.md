@@ -93,7 +93,9 @@ not the device's sample timestamp. A blocked call can overrun. No independent
 watchdog runs while the process or its scheduler is stopped.
 
 On invalid data, an expired batch or a failed exchange, inhibit the group
-and attempt to disable enabled motors in reverse order. A completed write
+and attempt to disable enabled motors in reverse order. A control engine
+can call `Inhibit` with a failure status to latch an externally detected
+fault, including after a successful disarm. A completed write
 does not imply motion, and an attempted disable does not prove stopping.
 The group reports attempts for the motors it enabled. A failed hold after
 the first goal write reports the channel's separate rollback result.

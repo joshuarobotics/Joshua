@@ -168,8 +168,11 @@ Jazzy can skip a stopping controller's update before performing the
 switch. On the first write after preparation, if only the stopping
 interfaces lack commands, the adapter discards the partial batch and
 disarms immediately. If the switch has not released the claims by the
-next write, the adapter reports an error. A timed-out request cannot
-excuse later partial batches.
+next write, the adapter latches the failed stop in the position group
+and reports an error. Releasing and reclaiming interfaces or cycling
+hardware activation cannot clear it. Clean up the session, reconfigure,
+activate, then explicitly switch the controller and send a fresh command.
+A timed-out request cannot excuse later partial batches.
 
 The generated position controller spans all coordinated boards in the
 process's single `JOSHUA_CONTROL_CONFIG`. Jazzy can withdraw a failed
@@ -180,8 +183,13 @@ board with outstanding claims or a prepared start also sets the flag.
 Stop the controller before taking a board offline for normal maintenance.
 An inactive board rejects start requests during preparation. A peer
 checks the flag on the next read, write or mode switch, clears commands,
-attempts disable and returns an error to Resource Manager. Completed
-and in-flight writes cannot be recalled. Reconfigure the affected boards before
+attempts disable and returns an error to Resource Manager.
+
+Each position group validates only its own board's batch. The first board
+can send a valid target before a second board rejects an invalid target
+in the same cycle. The shared flag propagates the failure on subsequent
+callbacks. It provides no atomic execution across boards and cannot recall
+completed or in-flight writes. Reconfigure the affected boards before
 restarting the controllers. A new session never clears an old session's
 fault. The adapter uses this flag because Jazzy 4.50's hardware group
 can repeatedly report the same error after all boards are unconfigured.

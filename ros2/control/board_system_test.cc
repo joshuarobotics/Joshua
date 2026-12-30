@@ -135,7 +135,7 @@ class BoardSystemTest : public testing::Test {
     ASSERT_NO_FATAL_FAILURE(Prepare());
     ASSERT_EQ(system.init(params), CallbackReturn::SUCCESS);
     system.on_export_state_interfaces();
-    system.on_export_command_interfaces();
+    commands = system.on_export_command_interfaces();
     wire->Identify(11);
     wire->Identify(12);
     wire->Reply(12, {0, 4});
@@ -147,7 +147,7 @@ class BoardSystemTest : public testing::Test {
             .at(1);
     ASSERT_EQ(peer.init(params), CallbackReturn::SUCCESS);
     peer.on_export_state_interfaces();
-    commands = peer.on_export_command_interfaces();
+    commands.push_back(peer.on_export_command_interfaces().at(0));
     ASSERT_EQ(peer.on_configure(state), CallbackReturn::SUCCESS);
     ASSERT_EQ(peer.on_activate(state), CallbackReturn::SUCCESS);
   }
@@ -411,6 +411,40 @@ TEST_F(BoardSystemTest, AbandonedStopAfterDisarmRejectsCommandsUntilRecovery) {
   EXPECT_EQ(wire->written_.size(), before);
 }
 
+TEST_F(BoardSystemTest, AbandonedStopFaultRequiresExplicitRecovery) {
+  ASSERT_NO_FATAL_FAILURE(Initialize());
+  ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
+  ASSERT_TRUE(commands[0]->set_value(0.5));
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  ASSERT_EQ(system.write(time, period), return_type::ERROR);
+
+  ASSERT_EQ(system.perform_command_mode_switch({}, claims), return_type::OK);
+  EXPECT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::ERROR);
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  Command(0.6, 1.25);
+  EXPECT_EQ(system.write(time, period), return_type::ERROR);
+  ASSERT_EQ(system.on_deactivate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+
+  ASSERT_EQ(system.on_cleanup(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+  Command(0.6, 1.25);
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  EXPECT_DOUBLE_EQ(states[0]->get_optional().value(), 0);
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+  Command(0.7, 1.2);
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  EXPECT_NEAR(states[0]->get_optional().value(), 0.7, 1e-6);
+}
+
 TEST_F(BoardSystemTest, LostClaimDisablesTheBoardUntilReclaimedWithFreshFeedback) {
   ASSERT_NO_FATAL_FAILURE(ActivateFeetech());
   const auto before = wire->written_.size();
@@ -529,14 +563,41 @@ TEST_F(BoardSystemTest, FailedHoldWithdrawsAPeerAlreadyArmedDuringTheSwitch) {
   BoardSystem peer;
   ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
   ASSERT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::OK);
-  ASSERT_TRUE(commands[0]->set_value(1.1));
+  ASSERT_TRUE(commands[1]->set_value(1.1));
 
   wire->QueueResponse({});
   EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
   EXPECT_EQ(peer.write(time, period), return_type::ERROR);
-  EXPECT_TRUE(std::isnan(commands[0]->get_optional().value()));
+  EXPECT_TRUE(std::isnan(commands[1]->get_optional().value()));
   EXPECT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::ERROR);
   EXPECT_EQ(peer.on_error(state), CallbackReturn::SUCCESS);
+}
+
+TEST_F(BoardSystemTest, LaterBoardRejectionInhibitsTheNextWriteButCannotRecallTheFirst) {
+  BoardSystem peer;
+  ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
+  wire->Hold(12, 1024, 100);
+  wire->Reply(12, {0, 4});
+  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::OK);
+  const auto before = wire->written_.size();
+  Command(kSts3215Ticks.ToRadians(256), 2.5);
+  wire->Reply(12);
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(wire->written_.size(), before + 1);
+  EXPECT_EQ(wire->written_.back(),
+            ft::BuildWritePacket(12, ft::kRegGoalPosition, {0, 1, 0, 0, 100, 0}));
+  ASSERT_EQ(peer.write(time, period), return_type::ERROR);
+  EXPECT_EQ(wire->written_.size(), before + 1);
+
+  Command(0.7, 1.25);
+  wire->Reply(12);
+  EXPECT_EQ(system.read(time, period), return_type::ERROR);
+  EXPECT_EQ(system.write(time, period), return_type::ERROR);
+  ASSERT_EQ(wire->written_.size(), before + 2);
+  EXPECT_EQ(wire->written_.back(), ft::BuildWritePacket(12, ft::kRegTorqueEnable, {0}));
+  EXPECT_TRUE(std::isnan(commands[0]->get_optional().value()));
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
 }
 
 TEST_F(BoardSystemTest, RepeatedStopCannotAcknowledgeAnUnconfirmedDisable) {

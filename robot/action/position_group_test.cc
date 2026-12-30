@@ -103,6 +103,29 @@ TEST_F(PositionGroupTest, RequiresExclusiveOwnershipAndDeliberateRearmAfterInval
   EXPECT_TRUE(group.Write({0.2, 0.3}).ok());
 }
 
+TEST_F(PositionGroupTest, ExternalFaultSurvivesDisarmUntilTheSessionIsReopened) {
+  PositionGroup group(config, bindings, 10ms, Time);
+  const auto cause = absl::FailedPreconditionError("Control ownership lost");
+  for (bool armed : {false, true}) {
+    ASSERT_TRUE(group.Open().ok());
+    if (armed) {
+      ASSERT_TRUE(group.Arm().ok());
+    }
+    const auto status = group.Inhibit(cause);
+    EXPECT_EQ(status.code(), cause.code());
+    EXPECT_NE(status.message().find(cause.message()), std::string::npos);
+    EXPECT_EQ(group.state(), State::kFaulted);
+    EXPECT_TRUE(group.Disarm().ok());
+    EXPECT_FALSE(group.Arm().ok());
+    EXPECT_FALSE(group.Write({0.5, 1.0}).ok());
+    ASSERT_TRUE(group.Close().ok());
+  }
+  ASSERT_TRUE(group.Open().ok());
+  ASSERT_TRUE(group.Arm().ok());
+  EXPECT_TRUE(absl::IsInvalidArgument(group.Inhibit(absl::OkStatus())));
+  EXPECT_EQ(group.state(), State::kFaulted);
+}
+
 TEST_F(PositionGroupTest, ACompleteSampleAdmitsAtMostOneBatchBeforeItsDeadline) {
   PositionGroup group(config, bindings, 10ms, Time);
   ASSERT_TRUE(group.Open().ok());
@@ -213,6 +236,8 @@ TEST_F(PositionGroupTest, LostSecondReplyReportsUncertaintyAndForbidsReuse) {
   EXPECT_NE(lost.message().find("motor2:"), std::string::npos);
   EXPECT_EQ(group.state(), State::kRestartRequired);
   const auto packets = wire->written_.size();
+  EXPECT_FALSE(group.Inhibit(absl::CancelledError("Control stopped")).ok());
+  EXPECT_EQ(group.state(), State::kRestartRequired);
   EXPECT_FALSE(group.Disarm().ok());
   EXPECT_FALSE(group.Close().ok());
   EXPECT_EQ(wire->written_.size(), packets);

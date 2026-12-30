@@ -36,6 +36,7 @@ class PositionGroup {
   absl::Status Arm();
   absl::Status Read();
   absl::Status Write(const std::vector<double>& positions_rad);
+  absl::Status Inhibit(const absl::Status& cause);
   absl::Status Disarm();
   absl::Status Close();
 
