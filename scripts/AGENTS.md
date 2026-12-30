@@ -131,10 +131,11 @@ CI runs the [dependency check](ros2_control_boundary_test.sh)
 in each image. Reproduce it with
 `docker compose run --rm test-u24 ./scripts/ros2_control_boundary_test.sh`
 or substitute `test-u22`. The check rejects an installed control stack and
-any explicit Bazel dependency from outside the adapter into its subtree or
-control libraries. It also rejects direct and transitive Starlark loads from
-the adapter. A temporary consumer exercises a forbidden load and dependencies
-on an adapter target, source file and both libraries.
+explicit and implicit Bazel dependencies from outside the adapter into its
+subtree or control libraries. It also rejects direct and transitive Starlark
+loads from the adapter. The temporary fixture covers an adapter file selected
+by a rule's default attribute, a forbidden load and explicit dependencies on
+an adapter target, source file and both libraries.
 
 Build and test the [optional ros2_control package](../ros2/AGENTS.md#jazzy-ros2_control-plugin-discovery)
 from the repository root. On Ubuntu 24.04 x86-64, use

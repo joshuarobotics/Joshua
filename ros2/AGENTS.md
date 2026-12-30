@@ -29,8 +29,8 @@ Record any vendor plugin that would need replacement.
 
 Only this subtree can depend on the Bazel `hardware_interface` and
 `pluginlib` targets. The [boundary test](../scripts/ros2_control_boundary_test.sh)
-checks the core images, explicit Bazel dependencies and Starlark loads
-from outside the adapter. Review runtime lookups and configuration separately.
+checks the core images, explicit and implicit Bazel dependencies, and Starlark
+loads from outside the adapter. Review runtime lookups and configuration separately.
 
 The optional [control package](control/BUILD) depends on the upstream
 `ros-jazzy-ros2-control` 4.x metapackage (including Controller Manager and
