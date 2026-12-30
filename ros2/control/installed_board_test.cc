@@ -1,14 +1,18 @@
+#include <chrono>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gtest/gtest.h"
 #include "hardware_interface/resource_manager.hpp"
 #include "rclcpp/rclcpp.hpp"
 
-TEST(InstalledBoardTest, ResourceManagerRunsThePackagedJoshuaMock) {
+class InstalledBoardTest : public testing::TestWithParam<bool> {};
+
+TEST_P(InstalledBoardTest, FaultWithdrawsThePackagedBoard) {
   std::ifstream input("robot.urdf");
   ASSERT_TRUE(input);
   hardware_interface::ResourceManagerParams params;
@@ -36,9 +40,15 @@ TEST(InstalledBoardTest, ResourceManagerRunsThePackagedJoshuaMock) {
   EXPECT_NEAR(position.get_optional().value(), 1.25, 1e-6);
 
   ASSERT_TRUE(wrist.set_value(0.25));
+  if (GetParam()) {
+    ASSERT_TRUE(elbow.set_value(1.25));
+    std::this_thread::sleep_for(std::chrono::milliseconds(12));
+  }
   const auto fault = manager.write(time, period);
   EXPECT_EQ(fault.result, hardware_interface::return_type::ERROR);
   EXPECT_EQ(fault.failed_hardware_names, std::vector<std::string>{"joshua_board_1"});
   EXPECT_FALSE(manager.command_interface_is_available("wrist/position"));
   EXPECT_FALSE(manager.command_interface_is_available("elbow/position"));
 }
+
+INSTANTIATE_TEST_SUITE_P(PartialAndOverdue, InstalledBoardTest, testing::Bool());

@@ -1,7 +1,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_pkg//pkg:deb.bzl", "pkg_deb")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//:system_ros2_rules.bzl", "ros2_cpp_binary")
 
 ros2_cpp_binary(
@@ -89,6 +89,13 @@ cc_binary(
     ],
 )
 
+py_library(
+    name = "mock_timing",
+    testonly = True,
+    srcs = ["mock_timing.py"],
+    deps = ["//utils:cycle_timing"],
+)
+
 py_test(
     name = "launch_test",
     srcs = ["launch_test.py"],
@@ -103,8 +110,8 @@ py_test(
         "//launcher:joshua_main",
     ],
     deps = [
+        ":mock_timing",
         "//ros2/utils:ros_python_paths_py",
-        "//utils:cycle_timing",
     ],
 )
 
@@ -121,6 +128,7 @@ py_test(
         ":installed_board_test",
         ":ros2_control_pkg",
     ],
+    deps = [":mock_timing"],
 )
 
 cc_library(

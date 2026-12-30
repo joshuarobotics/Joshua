@@ -29,6 +29,18 @@ using State = PositionGroup::State;
 using Clock = std::chrono::steady_clock;
 using Microseconds = std::chrono::duration<double, std::micro>;
 
+std::shared_ptr<std::atomic_bool> JoinControlSession() {
+  static std::weak_ptr<std::atomic_bool> current;
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  auto fault = current.lock();
+  if (!fault || fault->load()) {
+    fault = std::make_shared<std::atomic_bool>(false);
+    current = fault;
+  }
+  return fault;
+}
+
 }  // namespace
 
 BoardSystem::~BoardSystem() {
@@ -77,9 +89,8 @@ absl::Status BoardSystem::Initialize() {
   const auto period =
       std::chrono::nanoseconds(1000000000 / config_.robot().joint_control().update_rate_hz());
   group_ = std::make_unique<PositionGroup>(*board_config, std::move(motors), period);
-  profile_mock_ = board_config->board_type() == robot::board::MOCK &&
-                  pal_statistics::getRegistry(hardware_interface::DEFAULT_REGISTRY_KEY) != nullptr;
-  if (profile_mock_) {
+  profile_mock_ = board_config->board_type() == robot::board::MOCK;
+  if (profile_mock_ && pal_statistics::getRegistry(hardware_interface::DEFAULT_REGISTRY_KEY)) {
     REGISTER_ROS2_CONTROL_INTROSPECTION("interval_us", &interval_us_);
     REGISTER_ROS2_CONTROL_INTROSPECTION("duration_us", &duration_us_);
     REGISTER_ROS2_CONTROL_INTROSPECTION("cycles", &cycles_);
@@ -119,6 +130,7 @@ std::vector<CommandInterface::SharedPtr> BoardSystem::on_export_command_interfac
 
 bool BoardSystem::Check(const absl::Status& status) {
   if (status.ok()) return true;
+  if (control_fault_) control_fault_->store(true);
   ClearCommands();
   RCLCPP_ERROR(get_logger(),
                "%s (%s): %s",
@@ -128,24 +140,42 @@ bool BoardSystem::Check(const absl::Status& status) {
   return false;
 }
 
+bool BoardSystem::CheckSession() {
+  if (!group_) return false;
+  if (!control_fault_ || !control_fault_->load()) return true;
+  if (active_) {
+    ResetClaims();
+    if (group_->state() == State::kActive) {
+      RCLCPP_ERROR(get_logger(), "%s: disarming after a controller peer fault", info_.name.c_str());
+      Check(group_->Disarm());
+    }
+  }
+  return false;
+}
+
 void BoardSystem::PublishPositions() {
   for (std::size_t i = 0; i < joints_.size(); ++i)
     set_state(joints_[i].state, group_->positions_rad()[i], true);
 }
 
 CallbackReturn BoardSystem::on_configure(const rclcpp_lifecycle::State&) {
+  std::lock_guard lock(session_mutex_);
   if (!group_ || group_->state() != State::kClosed) return CallbackReturn::ERROR;
   for (const auto& joint : joints_)
     if (!joint.state || !joint.command) return CallbackReturn::ERROR;
   if (!Check(config::ValidateConfig(config_)) || !Check(group_->Open()))
     return group_->state() == State::kClosed ? CallbackReturn::FAILURE : CallbackReturn::ERROR;
+  if (static_cast<std::size_t>(config_.robot().joint_control().joints_size()) > joints_.size())
+    control_fault_ = JoinControlSession();
   PublishPositions();
   ClearCommands();
   return CallbackReturn::SUCCESS;
 }
 
 CallbackReturn BoardSystem::on_activate(const rclcpp_lifecycle::State&) {
-  if (!group_ || active_ || group_->state() != State::kInactive) return CallbackReturn::ERROR;
+  std::lock_guard lock(session_mutex_);
+  if (!CheckSession() || active_ || group_->state() != State::kInactive)
+    return CallbackReturn::ERROR;
   ClearCommands();
   active_ = true;
   return CallbackReturn::SUCCESS;
@@ -158,20 +188,26 @@ void BoardSystem::ClearCommands() {
 
 void BoardSystem::ResetClaims() {
   active_ = false;
-  for (auto& joint : joints_) joint.claimed = false;
+  for (auto& joint : joints_) {
+    joint.claimed = false;
+    joint.stopping = false;
+  }
   ClearCommands();
 }
 
 CallbackReturn BoardSystem::on_deactivate(const rclcpp_lifecycle::State&) {
+  std::lock_guard lock(session_mutex_);
   ResetClaims();
-  if (!group_ || !Check(group_->Disarm()) || group_->state() == State::kRestartRequired)
-    return CallbackReturn::ERROR;
+  if (!group_ || !Check(group_->Disarm())) return CallbackReturn::ERROR;
   return CallbackReturn::SUCCESS;
 }
 
 CallbackReturn BoardSystem::Release() {
+  std::lock_guard lock(session_mutex_);
   ResetClaims();
-  return !group_ || Check(group_->Close()) ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
+  const bool released = !group_ || Check(group_->Close());
+  control_fault_.reset();
+  return released ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
 }
 
 CallbackReturn BoardSystem::on_cleanup(const rclcpp_lifecycle::State&) {
@@ -184,12 +220,22 @@ CallbackReturn BoardSystem::on_error(const rclcpp_lifecycle::State&) {
   return Release();
 }
 
+return_type BoardSystem::prepare_command_mode_switch(const std::vector<std::string>&,
+                                                     const std::vector<std::string>& stop) {
+  std::lock_guard lock(session_mutex_);
+  for (auto& joint : joints_)
+    joint.stopping = std::find(stop.begin(), stop.end(), joint.key) != stop.end();
+  return return_type::OK;
+}
+
 return_type BoardSystem::perform_command_mode_switch(const std::vector<std::string>& start,
                                                      const std::vector<std::string>& stop) {
-  if (!group_) return return_type::ERROR;
+  std::lock_guard lock(session_mutex_);
+  if (!CheckSession()) return return_type::ERROR;
   bool changed = false;
   bool complete = true;
   for (auto& joint : joints_) {
+    joint.stopping = false;
     const bool starting = std::find(start.begin(), start.end(), joint.key) != start.end();
     if (starting && !active_) return return_type::ERROR;
     if (starting || std::find(stop.begin(), stop.end(), joint.key) != stop.end()) {
@@ -200,44 +246,68 @@ return_type BoardSystem::perform_command_mode_switch(const std::vector<std::stri
   }
   if (!changed) return return_type::OK;
   ClearCommands();
-  if (!active_) return return_type::OK;
   if (!complete) return Check(group_->Disarm()) ? return_type::OK : return_type::ERROR;
   if (group_->state() == State::kActive) return return_type::OK;
-  if (!Check(group_->Arm())) return return_type::ERROR;
+  if (!Check(group_->Arm()) || !CheckSession()) return return_type::ERROR;
   PublishPositions();
   return return_type::OK;
 }
 
 return_type BoardSystem::read(const rclcpp::Time&, const rclcpp::Duration&) {
+  const auto start = profile_mock_ ? Clock::now() : Clock::time_point{};
+  std::lock_guard lock(session_mutex_);
   if (profile_mock_) {
-    const auto start = Clock::now();
     if (read_start_ != Clock::time_point{})
-      interval_us_ = Microseconds(start - read_start_).count();
+      pending_interval_us_ = Microseconds(start - read_start_).count();
     read_start_ = start;
   }
-  if (!group_ || !Check(group_->Read())) return return_type::ERROR;
+  if (!CheckSession()) return return_type::ERROR;
+  const auto status = group_->Read();
+  if (!status.ok()) return FinishCycle(status);
   PublishPositions();
   return return_type::OK;
 }
 
 return_type BoardSystem::write(const rclcpp::Time&, const rclcpp::Duration&) {
-  if (!group_) return return_type::ERROR;
+  std::lock_guard lock(session_mutex_);
+  if (!CheckSession()) return return_type::ERROR;
   if (group_->state() == State::kInactive) return return_type::OK;
   if (group_->state() != State::kActive) return return_type::ERROR;
   bool received = false;
+  bool missing = false;
+  bool expected_stop = true;
   for (std::size_t i = 0; i < joints_.size(); ++i) {
     get_command(joints_[i].command, targets_[i], true);
-    received |= !std::isnan(targets_[i]);
+    if (std::isnan(targets_[i])) {
+      missing = true;
+      expected_stop &= joints_[i].stopping;
+    } else {
+      received = true;
+    }
   }
   if (received) {
     ClearCommands();
-    if (!Check(group_->Write(targets_))) return return_type::ERROR;
+    if (missing && expected_stop) return FinishCycle(group_->Disarm());
+    return FinishCycle(group_->Write(targets_));
   }
+  return FinishCycle(absl::OkStatus());
+}
+
+return_type BoardSystem::FinishCycle(const absl::Status& status) {
   if (profile_mock_ && read_start_ != Clock::time_point{}) {
+    interval_us_ = pending_interval_us_;
     duration_us_ = Microseconds(Clock::now() - read_start_).count();
     ++cycles_;
+    if (!status.ok())
+      RCLCPP_ERROR(get_logger(),
+                   "%s mock cycle failed: cycle=%.0f interval_us=%.3f duration_us=%.3f rate_hz=%u",
+                   info_.name.c_str(),
+                   cycles_,
+                   interval_us_,
+                   duration_us_,
+                   config_.robot().joint_control().update_rate_hz());
   }
-  return return_type::OK;
+  return Check(status) ? return_type::OK : return_type::ERROR;
 }
 
 }  // namespace ros2_control_adapter

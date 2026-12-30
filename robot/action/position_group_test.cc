@@ -40,6 +40,26 @@ class PositionGroupTest : public testing::Test {
     comm::CommFactory::SetCommTransportFactoryForTesting(nullptr);
   }
 
+  void UseFeetech() {
+    comm::CommFactory::SetCommTransportFactoryForTesting(
+        [this](const auto&) -> absl::StatusOr<comm::CommTransport> {
+          return comm::CommTransport{std::static_pointer_cast<comm::MessageTransport>(wire)};
+        });
+    config.set_board_type(board::FEETECH_BUS);
+    config.mutable_comm()->set_comm_type(comm::SERIAL);
+    config.mutable_comm()->set_transport_type(comm::MESSAGE);
+    auto* serial = config.mutable_comm()->mutable_serial_config();
+    serial->set_port("/offline/arm");
+    serial->set_baudrate(1000000);
+    serial->set_message_adapter(comm::CALLER_SIZED);
+    for (auto& channel : *config.mutable_channels()) {
+      channel.mutable_servo_bus()->set_servo_id(channel.index());
+      wire->Identify(channel.index());
+    }
+  }
+
+  std::shared_ptr<board::FakeFeetechBus> wire = std::make_shared<board::FakeFeetechBus>();
+
   static Clock::time_point Time() {
     const auto result = now;
     now += step;
@@ -128,30 +148,51 @@ TEST_F(PositionGroupTest, InhibitsRemainingWritesAndLatchesAnOverrunEvenOnTheLas
     EXPECT_TRUE(absl::IsDeadlineExceeded(late)) << late;
     EXPECT_NE(late.message().find("after " + std::to_string(completed) + " writes"),
               std::string::npos);
-    EXPECT_NE(late.message().find("disable attempts=2"), std::string::npos);
+    EXPECT_NE(late.message().find("group disable attempts=2"), std::string::npos);
     EXPECT_EQ(group.state(), State::kFaulted);
     EXPECT_FALSE(group.Write({0.1, 0.2}).ok());
     step = {};
   }
 }
 
+TEST_F(PositionGroupTest, FailedHoldSeparatesChannelRollbackFromGroupDisableAttempts) {
+  UseFeetech();
+  PositionGroup group(config, bindings, 10ms, Time);
+  wire->Reply(1, {0, 4});
+  wire->Reply(2, {0, 3});
+  ASSERT_TRUE(group.Open().ok());
+  wire->Hold(1, 1024, 100);
+  wire->HoldPreflight(2, 768);
+  wire->Reply(2);
+  wire->Reply(2, {0, 3, 0, 0, 90, 0});
+  wire->Reply(2, {0, 3, 0, 0});
+  wire->Reply(2);
+  wire->Reply(1);
+  const auto failed = group.Arm();
+  EXPECT_NE(failed.message().find("channel rollback disable succeeded"), std::string::npos)
+      << failed;
+  EXPECT_NE(failed.message().find("group disable attempts=1"), std::string::npos);
+  EXPECT_EQ(group.state(), State::kFaulted);
+}
+
+TEST_F(PositionGroupTest, UnconfirmedFirstHoldRollbackIsReportedEvenWithNoArmedPeers) {
+  UseFeetech();
+  PositionGroup group(config, bindings, 10ms, Time);
+  wire->Reply(1, {0, 4});
+  wire->Reply(2, {0, 3});
+  ASSERT_TRUE(group.Open().ok());
+  wire->HoldPreflight(1, 1024);
+  wire->QueueResponse({});
+  const auto failed = group.Arm();
+  EXPECT_NE(failed.message().find("channel rollback disable unconfirmed"), std::string::npos)
+      << failed;
+  EXPECT_NE(failed.message().find("group disable attempts=0"), std::string::npos);
+  EXPECT_EQ(wire->write_calls_, 1);
+  EXPECT_EQ(group.state(), State::kRestartRequired);
+}
+
 TEST_F(PositionGroupTest, LostSecondReplyReportsUncertaintyAndForbidsReuse) {
-  auto wire = std::make_shared<board::FakeFeetechBus>();
-  comm::CommFactory::SetCommTransportFactoryForTesting(
-      [&](const auto&) -> absl::StatusOr<comm::CommTransport> {
-        return comm::CommTransport{std::static_pointer_cast<comm::MessageTransport>(wire)};
-      });
-  config.set_board_type(board::FEETECH_BUS);
-  config.mutable_comm()->set_comm_type(comm::SERIAL);
-  config.mutable_comm()->set_transport_type(comm::MESSAGE);
-  auto* serial = config.mutable_comm()->mutable_serial_config();
-  serial->set_port("/offline/arm");
-  serial->set_baudrate(1000000);
-  serial->set_message_adapter(comm::CALLER_SIZED);
-  for (auto& channel : *config.mutable_channels()) {
-    channel.mutable_servo_bus()->set_servo_id(channel.index());
-    wire->Identify(channel.index());
-  }
+  UseFeetech();
   PositionGroup group(config, bindings, 10ms, Time);
   wire->Reply(1, {0, 4});
   wire->Reply(2, {0, 3});
@@ -166,12 +207,15 @@ TEST_F(PositionGroupTest, LostSecondReplyReportsUncertaintyAndForbidsReuse) {
   const auto lost = group.Write({0.5, 1.0});
   EXPECT_FALSE(lost.ok());
   EXPECT_NE(lost.message().find("motor2 write outcome unknown after 1"), std::string::npos) << lost;
-  EXPECT_NE(lost.message().find("disable attempts=2"), std::string::npos);
+  EXPECT_NE(lost.message().find("group disable attempts=2"), std::string::npos);
   EXPECT_NE(lost.message().find("hardware state unknown"), std::string::npos);
   EXPECT_NE(lost.message().find("motor1:"), std::string::npos);
   EXPECT_NE(lost.message().find("motor2:"), std::string::npos);
   EXPECT_EQ(group.state(), State::kRestartRequired);
+  const auto packets = wire->written_.size();
+  EXPECT_FALSE(group.Disarm().ok());
   EXPECT_FALSE(group.Close().ok());
+  EXPECT_EQ(wire->written_.size(), packets);
   EXPECT_FALSE(group.Open().ok());
   EXPECT_FALSE(group.Arm().ok());
   EXPECT_EQ(wire.use_count(), 1);

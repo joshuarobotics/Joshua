@@ -95,9 +95,13 @@ watchdog runs while the process or its scheduler is stopped.
 On invalid data, an expired batch or a failed exchange, inhibit the group
 and attempt to disable enabled motors in reverse order. A completed write
 does not imply motion, and an attempted disable does not prove stopping.
-Disarming preserves a fault. Close the session, reacquire it with fresh
-feedback and explicitly arm to recover. A failed physical read, an aborted
-hold, unconfirmed disable or failed teardown requires a runtime restart.
+The group reports attempts for the motors it enabled. A failed hold after
+the first goal write reports the channel's separate rollback result.
+Disarming preserves a fault. After an unconfirmed disable, repeated
+stop requests return an error without sending another packet.
+Close the session, reacquire it with fresh feedback and explicitly arm to
+recover. A failed physical read, an aborted hold, unconfirmed disable or
+failed teardown requires a runtime restart.
 Follow the [board recovery procedure](../board/AGENTS.md#feetech-write-recovery).
 
 ## Verification

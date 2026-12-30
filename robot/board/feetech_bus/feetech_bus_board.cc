@@ -124,8 +124,10 @@ class FeetechBusChannel : public BoardChannel {
     if (!status.ok()) {
       auto disabled = DisableLocked();
       if (!disabled.ok())
-        return absl::AbortedError(
-            absl::StrCat(status.message(), "; disable unconfirmed: ", disabled.message()));
+        return absl::AbortedError(absl::StrCat(
+            status.message(), ", channel rollback disable unconfirmed: ", disabled.message()));
+      return absl::Status(status.code(),
+                          absl::StrCat(status.message(), ", channel rollback disable succeeded"));
     }
     return status;
   }

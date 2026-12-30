@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from ros2.control.mock_timing import mock_timing_report
+
 REQUIRED = {
     "ros-jazzy-ros2-control (>= 4)",
     "ros-jazzy-ros2-control (<< 5)",
@@ -45,9 +47,24 @@ class PackageMetadataTest(unittest.TestCase):
                 str(root / "opt/ros/jazzy") + ":" + env["AMENT_PREFIX_PATH"]
             )
             env["JOSHUA_CONTROL_CONFIG"] = str(preset)
-            subprocess.run(
-                [Path(sys.argv[2]).absolute()], cwd=output, env=env, check=True
-            )
+            for overdue in (False, True):
+                result = subprocess.run(
+                    [Path(sys.argv[2]).absolute(), f"--gtest_filter=*/{int(overdue)}"],
+                    cwd=output,
+                    env=env,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn("mock cycle failed", result.stdout)
+                report = mock_timing_report({1: (10000, 10)}, {}, result.stdout)
+                self.assertTrue(report["terminal_fault"])
+                self.assertEqual(report["samples"], 2)
+                self.assertEqual(report["missing_samples"], 0)
+                if overdue:
+                    self.assertEqual(report["missed_deadlines"], 1)
+                    self.assertGreaterEqual(report["duration_us"]["max"], 10000)
 
     def test_deb_requires_supported_major_versions(self):
         depends = subprocess.check_output(

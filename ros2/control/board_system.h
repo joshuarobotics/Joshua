@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -27,6 +29,8 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   hardware_interface::CallbackReturn on_cleanup(const rclcpp_lifecycle::State&) override;
   hardware_interface::CallbackReturn on_shutdown(const rclcpp_lifecycle::State&) override;
   hardware_interface::CallbackReturn on_error(const rclcpp_lifecycle::State&) override;
+  hardware_interface::return_type prepare_command_mode_switch(
+      const std::vector<std::string>& start, const std::vector<std::string>& stop) override;
   hardware_interface::return_type perform_command_mode_switch(
       const std::vector<std::string>& start, const std::vector<std::string>& stop) override;
   hardware_interface::return_type read(const rclcpp::Time&, const rclcpp::Duration&) override;
@@ -38,6 +42,7 @@ class BoardSystem final : public hardware_interface::SystemInterface {
     hardware_interface::StateInterface::SharedPtr state;
     hardware_interface::CommandInterface::SharedPtr command;
     bool claimed = false;
+    bool stopping = false;
   };
 
   absl::Status Initialize();
@@ -45,8 +50,12 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   void ClearCommands();
   void ResetClaims();
   bool Check(const absl::Status& status);
+  bool CheckSession();
+  hardware_interface::return_type FinishCycle(const absl::Status& status);
   hardware_interface::CallbackReturn Release();
 
+  std::mutex session_mutex_;
+  std::shared_ptr<std::atomic_bool> control_fault_;
   config::Config config_;
   std::unique_ptr<robot::action::PositionGroup> group_;
   std::vector<Joint> joints_;
@@ -54,6 +63,7 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   bool active_ = false;
   bool profile_mock_ = false;
   std::chrono::steady_clock::time_point read_start_;
+  double pending_interval_us_ = 0;
   double interval_us_ = 0;
   double duration_us_ = 0;
   double cycles_ = 0;

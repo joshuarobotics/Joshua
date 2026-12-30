@@ -137,13 +137,15 @@ absl::Status PositionGroup::Fault(const absl::Status& cause, bool restart) {
   state_ = restart || !stop.ok() ? State::kRestartRequired : State::kFaulted;
   return absl::Status(cause.code(),
                       absl::StrCat(cause.message(),
-                                   ", disable attempts=",
+                                   ", group disable attempts=",
                                    attempts,
                                    stop.ok() ? "" : absl::StrCat(", ", stop.message()),
                                    state_ == State::kRestartRequired ? ", restart required" : ""));
 }
 
 absl::Status PositionGroup::Disarm() {
+  if (state_ == State::kRestartRequired)
+    return absl::FailedPreconditionError("Restart required, hardware state unknown");
   deadline_.reset();
   if (state_ == State::kActive) state_ = State::kInactive;
   std::string failed;
@@ -170,11 +172,7 @@ absl::Status PositionGroup::Close() {
     result.Update(board::BoardFactory::ReleaseExclusive(board_));
     board_.reset();
   }
-  if (!result.ok()) state_ = State::kRestartRequired;
-  if (state_ == State::kRestartRequired)
-    result.Update(absl::FailedPreconditionError("Restart required"));
-  else
-    state_ = State::kClosed;
+  state_ = result.ok() ? State::kClosed : State::kRestartRequired;
   return result;
 }
 

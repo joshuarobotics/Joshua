@@ -160,6 +160,27 @@ commands and releases the session on lifecycle error. Follow the
 [group recovery rules](../robot/action/AGENTS.md#coordinated-position-control).
 A hardware restart requires a new controller switch.
 
+Controller Manager can perform a mode switch on a service thread during
+a read or write. Each adapter serializes these callbacks with activation,
+deactivation and cleanup under its own mutex. A switch can wait for
+synchronous I/O, and measured enable can delay the next cycle.
+Jazzy can skip a stopping controller's update before performing the
+switch. If the only missing commands in a partial batch belong to
+interfaces prepared to stop, the adapter discards the batch and disarms
+the board immediately. Any other partial batch still faults the board.
+
+The generated position controller spans all coordinated boards in the
+process's single `JOSHUA_CONTROL_CONFIG`. Jazzy can withdraw a failed
+board's interfaces before the controller releases its other claims,
+skipping the remaining stop callbacks. Multi-board adapters therefore
+share one fault flag for that configuration. A peer checks it on the
+next read, write or mode switch, clears commands, attempts disable and
+returns an error to Resource Manager. Already completed and in-flight
+writes cannot be recalled. Reconfigure the affected boards before
+restarting the controllers. A new session never clears an old session's
+fault. The adapter uses this flag because Jazzy 4.50's hardware group
+can repeatedly report the same error after all boards are unconfigured.
+
 Run `./scripts/ros2_control_package_test.sh` for the parser, fake bus,
 packaged Resource Manager and Controller Manager tests. These exercise
 software decisions. No synchronous call guarantees a physical stop.
@@ -186,7 +207,11 @@ read start interval and read entry to write completion duration. They use
 `std::chrono::steady_clock` for local profiling across clock jumps and
 pauses. Duration includes controller updates between the callbacks and
 excludes the manager's surrounding work. Missing telemetry is reported
-separately. No samples are buffered or sorted by the plugin.
+separately. A failing mock read or write logs its final cycle because
+Resource Manager can remove the interfaces before the next introspection
+publication. [The report](control/mock_timing.py) merges this record by
+cycle number and prints the partial results before the test fails.
+No samples are buffered or sorted by the plugin.
 
 [The shared calculation](../utils/cycle_timing.py) reports microseconds,
 nearest-rank p99, maximum and mean. Absolute start jitter is the absolute
@@ -234,8 +259,9 @@ Send `std_msgs/msg/Float64MultiArray` positions in radians to
 `/position_controller/commands` in preset order. The mock order is wrist,
 then elbow. Keep one joint state broadcaster in the domain.
 The forward controller can repeat a target while active, including after
-it drops a non-finite input. Its unstamped input provides no publisher timeout. The group checks feedback age at
-the board boundary and cannot infer publisher freshness from target values.
+it drops a non-finite input. Its unstamped input provides no publisher
+timeout. The group checks feedback age at the board boundary and cannot
+infer publisher freshness from target values.
 
 The mock is the tested configuration. Starting the position controller
 can enable torque on a physical board. Follow the
