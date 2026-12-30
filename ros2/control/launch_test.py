@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import re
@@ -48,17 +49,20 @@ class ControlLaunchTest(unittest.TestCase):
         )
         self.log = self.root / "output"
 
-    def start(self):
+    def start(
+        self, *args, preset=ARM.with_suffix(".pbtxt"), model=ARM.with_suffix(".urdf")
+    ):
         with self.log.open("w") as log:
             self.process = subprocess.Popen(
                 [
                     Path(sys.argv[2]).absolute(),
                     "--config",
-                    ARM.with_suffix(".pbtxt"),
+                    preset,
                     "--control_model",
-                    ARM.with_suffix(".urdf"),
+                    model,
                     "--control_backend_dir",
                     self.backend,
+                    *args,
                 ],
                 env=self.env,
                 stdout=log,
@@ -210,6 +214,77 @@ class ControlLaunchTest(unittest.TestCase):
         os.kill(pid, signal.SIGKILL)
         self.assertNotEqual(self.process.wait(timeout=8), 0)
         self.assert_reaped()
+
+    def test_duplicate_manager_rejected_before_loading_hardware(self):
+        self.start()
+        first_log = self.wait_for("Node startup checks completed")
+        self.assertIn("Loading hardware", first_log)
+        first = self.process
+        self.log = self.root / "second"
+        self.start()
+        self.assertNotEqual(self.process.wait(timeout=16), 0)
+        log = self.log.read_text()
+        self.assertIn("Expected one /controller_manager", log)
+        self.assertNotIn("Loading hardware", log)
+        self.assertIsNone(first.poll())
+        self.assert_reaped()
+
+    def test_invalid_model_blocks_other_nodes_before_launch(self):
+        preset = self.root / "mixed.pbtxt"
+        preset.write_text(
+            ARM.with_suffix(".pbtxt")
+            .read_text()
+            .replace(
+                "robot {",
+                "robot { trajectories { single_trajectories { "
+                "node { id: 1 node_type: BOARD_PUBSUB } } }",
+            )
+        )
+        model = self.root / "invalid.urdf"
+        model.write_text(
+            ARM.with_suffix(".urdf").read_text().replace('upper="1.6"', 'upper="1"')
+        )
+        self.start(preset=preset, model=model)
+        self.assertNotEqual(self.process.wait(timeout=8), 0)
+        log = self.log.read_text()
+        self.assertIn("Operational limits exceed model bounds", log)
+        self.assertNotIn("board_pubsub_1 pid=", log)
+        self.assertNotIn("joint_control_startup pid=", log)
+
+    def test_model_path_follows_symlink_before_parent_directory(self):
+        directory = self.root / "version" / "models"
+        directory.mkdir(parents=True)
+        link = self.root / "current"
+        link.symlink_to(directory)
+        (directory.parent / "arm.urdf").write_text(ARM.with_suffix(".urdf").read_text())
+        (self.root / "arm.urdf").write_text("<robot/>")
+        self.start(model=link / ".." / "arm.urdf")
+        self.wait_for("Node startup checks completed")
+
+    def test_namespaced_model_and_control_process_observation(self):
+        model = self.root / "namespaced.urdf"
+        model.write_text(
+            ARM.with_suffix(".urdf")
+            .read_text()
+            .replace("<robot ", '<robot xmlns="http://ros.org/urdf" ')
+        )
+        observation = self.root / "observation"
+        observation.mkdir(mode=0o700)
+        self.start("--observation_dir", observation, model=model)
+        self.wait_for("Node startup checks completed")
+        snapshot = observation / "snapshot.json"
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if snapshot.exists():
+                status = json.loads(snapshot.read_text())
+                if status["exits"]:
+                    break
+            time.sleep(0.05)
+        else:
+            self.fail(self.log.read_text())
+        self.assertEqual(status["expected_process_count"], 2)
+        self.assertEqual([p["node_type"] for p in status["processes"]], ["manager"])
+        self.assertEqual([p["node_type"] for p in status["exits"]], ["activate"])
 
     def change_generated_parameters(self, edit):
         mapper = self.backend / "map_joint_control"

@@ -186,21 +186,25 @@ docker compose run --rm build-control-u24-x86 bash -ec '
 [NodeManager](../launcher/node_manager/AGENTS.md#coordinated-joint-control)
 supervises both processes. [The manager command](control/manager.sh)
 regenerates the description and controller parameters from the preset and
-model on every launch. It sets `JOSHUA_CONTROL_CONFIG` and replaces itself
+model on every launch. Once mapping succeeds it signals NodeManager to
+start the remaining jobs. It sets `JOSHUA_CONTROL_CONFIG` and replaces itself
 with Jazzy's `ros2_control_node`. The upstream Controller Manager owns
 read/update/write scheduling at the requested rate. Its steady clock runs
 independently of Joshua's RobotTime. ROS joint-state stamps stay in the ROS
 clock domain. These clocks provide no cross-domain timing guarantee.
 
-[Startup](control/activate.py) publishes the generated description on a
-per-launch topic. It activates the joint state broadcaster first and waits
+[Startup](control/activate.py) waits for the manager to subscribe on a
+per-launch topic and checks that exactly one `/controller_manager` is
+visible before publishing the generated description. Discovery is
+asynchronous, so separate ROS domains are still necessary for separate robots.
+It activates the joint state broadcaster first and waits
 for a complete, finite position sample on `/joint_states` with the expected
 joint names and a single broadcaster. It then loads, configures and strictly
 activates the forward command controller before notifying NodeManager.
 Send `std_msgs/msg/Float64MultiArray` positions in radians to
 `/position_controller/commands` in preset order. The mock order is wrist,
-then elbow. Keep one `/controller_manager` and one joint state broadcaster
-in the domain. The forward controller can repeat a target while active.
+then elbow. Keep one joint state broadcaster in the domain.
+The forward controller can repeat a target while active.
 This startup check provides no command timeout.
 
 The mock is the tested configuration. A physical preset can enable torque

@@ -68,12 +68,15 @@ executables before launch. Use only a trusted installation.
 
 | Job | Backend invocation | Completion |
 | --- | --- | --- |
-| `joint_control` | `manager PRESET MODEL DIRECTORY` | Required for the life of the graph |
+| `joint_control` | `manager PRESET MODEL DIRECTORY` | Sends `R` on `JOSHUA_READY_FD` after model validation, then runs for the life of the graph |
 | `joint_control_startup` | `activate DIRECTORY` | Sends `R` on `JOSHUA_READY_FD` after admission, then exits successfully |
 
 NodeManager creates a private directory per launch, retains it for the
-process lifetime and removes it after shutdown. The existing readiness
-deadline, rollback and process group rules apply. Keep controller selection,
+process lifetime and removes it after shutdown. It starts the manager first.
+Only after the manager validates the model and preset can the other jobs
+start and access devices. Both stages share the 30-second readiness deadline,
+rollback and process group rules. Passive observation counts both control
+jobs and retains the successful activation exit. Keep controller selection,
 interactions with the control engine and the first sample check in the
 [backend](../../ros2/AGENTS.md#launch-coordinated-joint-control).
 Independent sensor jobs keep their normal readiness contract.

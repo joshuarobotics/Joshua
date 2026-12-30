@@ -168,13 +168,13 @@ bool IsExecutableAvailable(const std::string& exec_name) {
 
 std::string ResolveConfigPath(const std::string& path) {
   const auto absolute = std::filesystem::absolute(path);
-  if (std::filesystem::exists(absolute)) return absolute.lexically_normal().string();
+  if (std::filesystem::exists(absolute)) return absolute.string();
   const auto executable = GetSelfExecutablePath();
   if (!executable.empty()) {
     const auto packaged = std::filesystem::path(executable).parent_path() / path;
-    if (std::filesystem::exists(packaged)) return packaged.lexically_normal().string();
+    if (std::filesystem::exists(packaged)) return packaged.string();
   }
-  return absolute.lexically_normal().string();
+  return absolute.string();
 }
 
 void ExtractTopicsFromNode(const ros2::node::Node& node,
@@ -476,7 +476,7 @@ void NodeManager::PublishObservation(const std::string& phase) noexcept {
       if (status.pid > 0 && !status.exited && !status.reaped)
         processes.push_back({status.pid, status.node_id, status.name, status.node_type});
     }
-    observation_->Tick(processes, identified_nodes_.size(), phase);
+    observation_->Tick(processes, nodes_.size(), phase);
   } catch (...) { /* Passive publication never owns runtime lifecycle. */
   }
 }
@@ -527,9 +527,10 @@ absl::StatusOr<NodeManager::LaunchSpec> NodeManager::BuildNodeLaunchSpec(
   return spec;
 }
 
-absl::Status NodeManager::AppendControlJobs(const std::string& control_model,
-                                            const std::string& control_backend_dir,
-                                            std::vector<LaunchSpec>& specs) {
+absl::Status NodeManager::PrepareControlJobs(const std::string& control_model,
+                                             const std::string& control_backend_dir,
+                                             LaunchSpec& manager,
+                                             std::vector<LaunchSpec>& specs) {
   if (!config_.robot().has_joint_control()) {
     if (!control_model.empty())
       return absl::InvalidArgumentError("--control_model requires robot.joint_control");
@@ -551,13 +552,13 @@ absl::Status NodeManager::AppendControlJobs(const std::string& control_model,
   char pattern[] = "/tmp/joshua_control_XXXXXX";
   if (!mkdtemp(pattern)) return absl::ErrnoToStatus(errno, "Create control directory");
   control_directory_ = pattern;
-  auto& manager = specs.emplace_back();
   manager.name = "joint_control";
+  manager.node_type = "manager";
   manager.executable = (backend / "manager").string();
   manager.arguments = {config_path_, model, control_directory_};
-  manager.require_ready = false;
   auto& activate = specs.emplace_back();
   activate.name = "joint_control_startup";
+  activate.node_type = "activate";
   activate.executable = (backend / "activate").string();
   activate.arguments = {control_directory_};
   activate.allow_completion = true;
@@ -577,22 +578,26 @@ absl::Status NodeManager::LaunchAllNodes(const std::string& control_model,
     ABSL_RETURN_IF_ERROR(GetTopicsForNode(id, spec.publish_topics, spec.subscribe_topics));
     specs.push_back(std::move(spec));
   }
-  ABSL_RETURN_IF_ERROR(AppendControlJobs(control_model, control_backend_dir, specs));
+  LaunchSpec manager;
+  ABSL_RETURN_IF_ERROR(PrepareControlJobs(control_model, control_backend_dir, manager, specs));
   if (specs.empty()) return absl::InvalidArgumentError("No nodes configured");
   graph_started_ = true;
-  for (const auto& spec : specs) {
-    const auto status = StartProcess(spec);
-    if (!status.ok()) {
-      Shutdown().IgnoreError();
-      return status;
-    }
+  const auto deadline = SteadyClock::now() + kStartupTimeout;
+  absl::Status status;
+  if (config_.robot().has_joint_control()) {
+    status = StartProcess(manager);
+    if (status.ok()) status = AwaitReadyUntil(deadline);
   }
-  const auto status = AwaitReady();
+  for (const auto& spec : specs) {
+    if (!status.ok()) break;
+    status = StartProcess(spec);
+  }
+  if (status.ok()) status = AwaitReadyUntil(deadline);
   if (!status.ok()) {
     Shutdown().IgnoreError();
     return status;
   }
-  LOG(INFO) << "Node startup checks completed for " << specs.size() << " processes";
+  LOG(INFO) << "Node startup checks completed for " << nodes_.size() << " processes";
   return absl::OkStatus();
 }
 
@@ -845,7 +850,10 @@ void NodeManager::CloseChannels(NodeRecord& node) noexcept {
 absl::Status NodeManager::AwaitReady(std::chrono::milliseconds timeout) {
   ABSL_RETURN_IF_ERROR(CheckOwner());
   if (timeout.count() < 0) return absl::InvalidArgumentError("Negative readiness timeout");
-  const auto deadline = SteadyClock::now() + timeout;
+  return AwaitReadyUntil(SteadyClock::now() + timeout);
+}
+
+absl::Status NodeManager::AwaitReadyUntil(SteadyClock::time_point deadline) {
   for (;;) {
     if (ShutdownRequested()) return absl::CancelledError("Startup interrupted");
     ABSL_RETURN_IF_ERROR(PollNodes());
