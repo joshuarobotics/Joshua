@@ -38,6 +38,41 @@ class MapMainTest(unittest.TestCase):
         self.controllers.hardlink_to(self.robot)
         self.assertIn("distinct files", self.assert_preserved())
 
+    def test_vendor_lookup_preserves_equals_in_board_name(self):
+        preset = self.directory / "vendor.pbtxt"
+        preset.write_text(
+            """
+            robot {
+              boards {
+                name: "2nd arm=bus" board_type: FEETECH_BUS
+                comm {
+                  comm_type: SERIAL transport_type: MESSAGE
+                  serial_config {
+                    port: "/offline/vendor" baudrate: 1000000
+                    message_adapter: CALLER_SIZED
+                  }
+                }
+                channels { drive: SERVO_BUS_UART servo_bus { servo_id: 1 } }
+              }
+              joint_control {
+                update_rate_hz: 100
+                vendor_boards: "2nd arm=bus"
+                joints {
+                  actuator_name: "wrist" board_name: "2nd arm=bus"
+                  motor_type: MOTOR_STS3215 operational_upper_limit: 2048
+                  sts3215_config {}
+                }
+              }
+            }
+            """
+        )
+        self.command[1] = preset
+        self.command.append("2nd arm=bus=vendor/Example")
+        subprocess.run(self.command, check=True)
+        self.assertIn("<plugin>vendor/Example</plugin>", self.robot.read_text())
+        self.command.append("2nd arm=bus=vendor/Other")
+        self.assertIn("unique", self.assert_preserved())
+
     def test_read_only_output_preserves_previous_pair_until_retry(self):
         self.robot.write_text("old model")
         self.controllers.write_text("old controllers")

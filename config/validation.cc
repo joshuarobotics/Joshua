@@ -380,6 +380,12 @@ absl::StatusOr<ResolvedControlBoard> ResolveControlBoard(const robot::board::Boa
   return ResolvedControlBoard{board.board_type(), board.comm(), ControlBoardOwner::kJoshua};
 }
 
+bool IsMappingName(const std::string& name) {
+  static const RE2 printable(R"([\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]+)");
+  static const RE2 padding(R"(^\p{Zs}|\p{Zs}$)");
+  return RE2::FullMatch(name, printable) && !RE2::PartialMatch(name, padding);
+}
+
 absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
     const Robot& robot,
     const std::vector<DeviceDependencies>& devices,
@@ -395,20 +401,24 @@ absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
   mapping.joints.reserve(control.joints_size());
   std::set<std::string> names;
   std::set<std::pair<std::string, uint32_t>> channels;
-  static const RE2 identifier("[A-Za-z_][A-Za-z0-9_.-]*");
   for (const auto& joint : control.joints()) {
     const auto& name = joint.actuator_name();
     const auto& board_name = joint.board_name();
-    if (!RE2::FullMatch(name, identifier) || !names.insert(name).second)
-      return absl::InvalidArgumentError("Invalid or duplicate joint_control actuator_name: " +
-                                        name);
+    if (!IsMappingName(name))
+      return absl::InvalidArgumentError(
+          absl::StrCat("joint_control.joints[",
+                       mapping.joints.size(),
+                       "].actuator_name requires printable text without surrounding whitespace"));
+    if (!names.insert(name).second)
+      return absl::InvalidArgumentError("Duplicate joint_control actuator_name: " + name);
     if (!channels.emplace(board_name, joint.channel()).second)
       return absl::InvalidArgumentError("Duplicate joint_control channel for " + name);
     if (!mapping.boards.count(board_name)) {
+      if (!IsMappingName(board_name))
+        return absl::InvalidArgumentError(
+            "Joint " + name + " requires a printable board_name without surrounding whitespace");
       ABSL_ASSIGN_OR_RETURN(const auto* board,
                             robot::board::ResolveBoardConfig(robot.boards(), name, board_name));
-      if (!RE2::FullMatch(board_name, identifier))
-        return absl::InvalidArgumentError("Invalid joint_control board_name: " + board_name);
       ABSL_ASSIGN_OR_RETURN(auto resolved, ResolveControlBoard(*board));
       mapping.boards.emplace(board_name, std::move(resolved));
       if (board->has_comm())

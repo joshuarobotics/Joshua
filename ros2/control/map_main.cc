@@ -112,7 +112,7 @@ absl::Status Generate(int argc, char** argv) {
   std::map<std::string, std::string> plugins;
   for (int i = 4; i < argc; ++i) {
     const std::string arg = argv[i];
-    const auto equal = arg.find('=');
+    const auto equal = arg.rfind('=');
     if (equal == std::string::npos ||
         !plugins.emplace(arg.substr(0, equal), arg.substr(equal + 1)).second)
       return absl::InvalidArgumentError("Expected unique BOARD=VENDOR_PLUGIN arguments");

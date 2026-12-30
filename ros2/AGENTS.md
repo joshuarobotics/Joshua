@@ -90,14 +90,20 @@ interface. Keep vendor parameter checks and emission together in the
 vendor board and joint helpers. The output passes the Jazzy hardware
 description parser before generation succeeds.
 
-Jazzy derives a ROS node name from each system name. The adapter replaces
-periods and hyphens in board names with underscores for this purpose.
+Jazzy derives a ROS node name from each system name. The adapter keeps ASCII
+letters, digits and underscores, replaces every other character with an
+underscore and prefixes a leading digit with `board_`. For example,
+`2nd-arm.bus` becomes `board_2nd_arm_bus`.
 In first joint order it appends `_2`, `_3` and so on to avoid case-insensitive
 collisions with earlier systems, the manager and the two controllers.
 It allows room for the suffix and the default parameter service names in
 the root namespace. Deployments with a custom namespace must also allow
 room for that prefix.
 Joshua's `board_name` and vendor plugin arguments keep the original spelling.
+The CLI splits `BOARD=package/Class` at the last equals sign, so a board
+named `arm=left` uses `arm=left=package/Class`. Quote the whole argument
+in the shell when needed. Joint names retain their exact model spelling
+in both URDF and the controller's YAML joint list.
 
 A controlled joint may have at most one URDF `safety_controller`. Its
 soft limits must overlap the configured position range. Each mock joint starts at the

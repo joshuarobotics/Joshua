@@ -123,7 +123,10 @@ std::string HardwareSystemName(const std::string& board, std::set<std::string>& 
   constexpr std::string_view kParameterService = "/set_parameters_atomically";
   constexpr auto kMaxLength = std::min<size_t>(
       RMW_NODE_NAME_MAX_NAME_LENGTH, (RMW_TOPIC_MAX_NAME_LENGTH)-1 - kParameterService.size());
-  const auto base = absl::StrReplaceAll(board, {{"-", "_"}, {".", "_"}});
+  static const RE2 invalid_node_character("[^A-Za-z0-9_]");
+  auto base = board;
+  RE2::GlobalReplace(&base, invalid_node_character, "_");
+  if (absl::ascii_isdigit(base.front())) base.insert(0, "board_");
   auto name = base.substr(0, kMaxLength);
   for (int index = 2; !node_names.insert(absl::AsciiStrToLower(name)).second; ++index) {
     const auto suffix = absl::StrCat("_", index);
@@ -212,7 +215,7 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
       initial->SetText(range.lower_rad);
       mock_positions.emplace(name, initial);
     }
-    names.push_back("'" + name + "'");
+    names.push_back("'" + absl::StrReplaceAll(name, {{"'", "''"}}) + "'");
   }
 
   ControlDescription output;

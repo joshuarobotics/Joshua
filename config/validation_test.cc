@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include "google/protobuf/text_format.h"
 #include "gtest/gtest.h"
@@ -76,6 +77,59 @@ TEST(ValidationTest, JointControlIsOptInAndRequiresAValidRateAndBindings) {
   EXPECT_TRUE(ValidateConfig(cfg).ok());
   EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, PhysicalLayout{}).ok());
   EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, PhysicalLayout{}).ok());
+}
+
+TEST(ValidationTest, MappingPreservesExactJointAndBoardNames) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto& control = *robot.mutable_joint_control();
+  auto& joint = *control.mutable_joints(0);
+  const std::string board = "2nd-arm.bus = 左";
+  const std::string name = "1/肩: pivot's #2";
+  robot.mutable_boards(0)->set_name(board);
+  joint.set_board_name(board);
+  joint.set_actuator_name(name);
+  control.add_vendor_boards(board);
+  PhysicalLayout model;
+  auto* link = model.add_links();
+  link->set_name(name);
+  link->set_joint_type(KinematicLink::REVOLUTE);
+  link->set_upper_limit(4);
+  const auto mapping = ValidateAndResolveJointMapping(cfg, model);
+  ASSERT_TRUE(mapping.ok()) << mapping.status();
+  EXPECT_EQ(mapping->boards.at(board).owner, ControlBoardOwner::kVendor);
+  EXPECT_EQ(mapping->joints.at(0).actuator.actuator_name(), name);
+  EXPECT_EQ(mapping->joints.at(0).actuator.board_name(), board);
+  link->set_name("1/肩: Pivot's #2");
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
+  control.set_vendor_boards(0, "2nd_arm_bus = 左");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, RejectsAmbiguousJointAndBoardNames) {
+  for (const auto& name : std::vector<std::string>{"",
+                                                   " ",
+                                                   " padded",
+                                                   "padded ",
+                                                   "bad\njoint",
+                                                   "tab\tname",
+                                                   std::string("a\0b", 3),
+                                                   "a\u2028b",
+                                                   "\u3000",
+                                                   "a\uFFFEb",
+                                                   "a\uFFFFb",
+                                                   "\xFF"}) {
+    SCOPED_TRACE(name);
+    auto cfg = ControlledArm();
+    auto* robot = cfg.mutable_robot();
+    auto* joint = robot->mutable_joint_control()->mutable_joints(0);
+    joint->set_actuator_name(name);
+    EXPECT_FALSE(ValidateConfig(cfg).ok());
+    joint->set_actuator_name("elbow");
+    robot->mutable_boards(0)->set_name(name);
+    joint->set_board_name(name);
+    EXPECT_FALSE(ValidateConfig(cfg).ok());
+  }
 }
 
 TEST(ValidationTest, ResolvesOwnedBindingsInCommandOrderAcrossSharedAndVendorBoards) {
@@ -222,11 +276,6 @@ TEST(ValidationTest, JointControlChecksSupportedPositionBindings) {
   joint.set_board_name("missing");
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   joint.set_board_name("bus");
-  joint.set_actuator_name("bad\njoint");
-  EXPECT_FALSE(ValidateConfig(cfg).ok());
-  joint.clear_actuator_name();
-  EXPECT_FALSE(ValidateConfig(cfg).ok());
-  joint.set_actuator_name("elbow");
   joint.mutable_sts3215_config()->set_servo_id(2);
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   joint.mutable_sts3215_config()->set_servo_id(1);

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,17 @@ class MappingTest : public ::testing::Test {
     robot.mutable_joint_control()->add_vendor_boards("vendor_bus");
   }
 
+  std::map<std::string, rclcpp::Parameter> ControllerParameters(const ControlDescription& output) {
+    const auto yaml = testing::TempDir() + "/controllers.yaml";
+    std::ofstream(yaml) << output.controllers_yaml;
+    const auto params = rclcpp::parameter_map_from_yaml_file(yaml);
+    std::remove(yaml.c_str());
+    std::map<std::string, rclcpp::Parameter> values;
+    for (const auto& [node, parameters] : params)
+      for (const auto& param : parameters) values.emplace(node + "/" + param.get_name(), param);
+    return values;
+  }
+
   config::Config cfg;
   std::string model;
 };
@@ -83,13 +95,7 @@ TEST_F(MappingTest, ProducesRepeatableSharedSystemAndOrderedControllerParameters
   EXPECT_NEAR(std::stod(elbow.min), 0.7853981633974483, 1e-12);
   EXPECT_NEAR(std::stod(elbow.max), 1.5707963267948966, 1e-12);
 
-  const auto yaml = testing::TempDir() + "/controllers.yaml";
-  std::ofstream(yaml) << mapped->controllers_yaml;
-  const auto params = rclcpp::parameter_map_from_yaml_file(yaml);
-  std::remove(yaml.c_str());
-  std::map<std::string, rclcpp::Parameter> values;
-  for (const auto& [node, parameters] : params)
-    for (const auto& param : parameters) values.emplace(node + "/" + param.get_name(), param);
+  const auto values = ControllerParameters(*mapped);
   EXPECT_EQ(values.at("/controller_manager/update_rate").as_int(), 100);
   EXPECT_EQ(values.at("/controller_manager/position_controller.type").as_string(),
             "forward_command_controller/ForwardCommandController");
@@ -98,6 +104,54 @@ TEST_F(MappingTest, ProducesRepeatableSharedSystemAndOrderedControllerParameters
   EXPECT_EQ(values.at("/position_controller/interface_name").as_string(), "position");
   EXPECT_EQ(values.at("/position_controller/joints").as_string_array(),
             (std::vector<std::string>{"wrist", "elbow"}));
+}
+
+TEST_F(MappingTest, PreservesJointNamesInUrdfAndRosParameters) {
+  const std::string wrist = "1/手首's <grip> & \"roll\"";
+  const std::string elbow = "x', 'extra: [one] #2";
+  auto& control = *cfg.mutable_robot()->mutable_joint_control();
+  control.mutable_joints(0)->set_actuator_name(wrist);
+  control.mutable_joints(1)->set_actuator_name(elbow);
+  model.replace(model.find("wrist"), 5, "1/手首's &lt;grip&gt; &amp; &quot;roll&quot;");
+  model.replace(model.find("elbow"), 5, elbow);
+  const auto mapped = MapJointControl(cfg, model);
+  ASSERT_TRUE(mapped.ok()) << mapped.status();
+  const auto systems = hardware_interface::parse_control_resources_from_urdf(mapped->urdf);
+  EXPECT_EQ(systems.at(0).joints.at(0).name, wrist);
+  EXPECT_EQ(systems.at(0).joints.at(1).name, elbow);
+  const auto values = ControllerParameters(*mapped);
+  EXPECT_EQ(values.at("/position_controller/joints").as_string_array(),
+            (std::vector<std::string>{wrist, elbow}));
+}
+
+TEST_F(MappingTest, ConvertsOnlyTheHardwareSystemNameToARosIdentifier) {
+  UseTwoBuses();
+  auto& robot = *cfg.mutable_robot();
+  auto& control = *robot.mutable_joint_control();
+  const std::string first = "2nd-arm.bus";
+  const std::string second = "2nd arm/bus";
+  robot.mutable_boards(0)->set_name(first);
+  control.mutable_joints(0)->set_board_name(first);
+  robot.mutable_boards(1)->set_name(second);
+  control.mutable_joints(1)->set_board_name(second);
+  control.set_vendor_boards(0, second);
+  const auto output = MapJointControl(cfg, model, {{second, "vendor/Example"}});
+  ASSERT_TRUE(output.ok()) << output.status();
+  const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
+  EXPECT_EQ(systems.at(0).name, "board_2nd_arm_bus");
+  EXPECT_EQ(systems.at(1).name, "board_2nd_arm_bus_2");
+  EXPECT_EQ(systems.at(0).hardware_parameters.at("board_name"), first);
+  EXPECT_EQ(systems.at(1).hardware_plugin_name, "vendor/Example");
+  const std::string special = "左 & <arm> '2'";
+  robot.mutable_boards(0)->set_name(special);
+  control.mutable_joints(0)->set_board_name(special);
+  const auto other = MapJointControl(cfg, model, {{second, "vendor/Example"}});
+  ASSERT_TRUE(other.ok()) << other.status();
+  const auto parsed = hardware_interface::parse_control_resources_from_urdf(other->urdf);
+  EXPECT_EQ(parsed.at(0).hardware_parameters.at("board_name"), special);
+  int validation;
+  ASSERT_EQ(rmw_validate_node_name(parsed.at(0).name.c_str(), &validation, nullptr), RMW_RET_OK);
+  EXPECT_EQ(validation, RMW_NODE_NAME_VALID);
 }
 
 TEST_F(MappingTest, KeepsModelGeometryAndRejectsIncompatibleDescriptions) {
