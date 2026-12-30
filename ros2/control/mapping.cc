@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -73,8 +74,14 @@ XMLElement* Param(XMLElement* parent, const char* name) {
   return param;
 }
 
-absl::Status ValidateVendorMock(const config::ResolvedControlBoard& board,
-                                const config::ResolvedControlJoint& joint) {
+absl::Status ValidateBoardSettings(const config::ResolvedControlBoard& board,
+                                   const config::ResolvedControlJoint& joint) {
+  if (board.owner == config::ControlBoardOwner::kJoshua) {
+    if (board.type != robot::board::MOCK && !joint.capabilities.can_enable_at_present_position)
+      return absl::InvalidArgumentError("BoardSystem requires measured-position enable for " +
+                                        joint.actuator.actuator_name());
+    return absl::OkStatus();
+  }
   const auto& serial = board.comm.serial_config();
   if (serial.post_open_settle_ms() || serial.has_io_policy())
     return absl::InvalidArgumentError("Vendor mock cannot represent serial timing settings for " +
@@ -135,18 +142,18 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
   for (const auto& joint : mapping.joints) {
     const auto& board_name = joint.actuator.board_name();
     const auto& board = mapping.boards.at(board_name);
+    ABSL_RETURN_IF_ERROR(ValidateBoardSettings(board, joint));
     const auto& name = config::ModelJointName(joint.actuator);
     if (joint.capabilities.command != command_type)
       return absl::InvalidArgumentError(
           "The forward controller requires a common command interface");
     ABSL_ASSIGN_OR_RETURN(auto state_name, InterfaceName(joint.capabilities.state));
-    std::string plugin = board.type == robot::board::MOCK ? kMockPlugin : kBoardPlugin;
+    std::string plugin = kBoardPlugin;
     if (board.owner == config::ControlBoardOwner::kVendor) {
       const auto choice = vendor_plugins.find(board_name);
       if (choice == vendor_plugins.end())
         return absl::InvalidArgumentError("Missing vendor plugin for " + board_name);
       plugin = choice->second;
-      ABSL_RETURN_IF_ERROR(ValidateVendorMock(board, joint));
     }
     auto& system = systems[board_name];
     if (!system) system = AddBoard(document.RootElement(), board_name, systems.size(), plugin);
@@ -160,7 +167,7 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
     Param(command, "max")->SetText(range.upper_rad);
     auto* state = element->InsertNewChildElement("state_interface");
     state->SetAttribute("name", state_name);
-    if (plugin == kMockPlugin) {
+    if (board.type == robot::board::MOCK || plugin == kMockPlugin) {
       auto* initial = Param(state, "initial_value");
       initial->SetText(range.lower_rad);
       mock_positions.emplace(name, initial);
@@ -208,6 +215,55 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
 }
 
 }  // namespace
+
+absl::StatusOr<std::vector<config::ResolvedControlJoint>> ResolveBoardJoints(
+    const config::Config& config, const hardware_interface::HardwareInfo& info) {
+  const auto name = info.hardware_parameters.find("board_name");
+  if (name == info.hardware_parameters.end() || info.type != "system" ||
+      info.hardware_plugin_name != kBoardPlugin || info.is_async || !info.sensors.empty() ||
+      !info.gpios.empty() || !info.mimic_joints.empty())
+    return absl::InvalidArgumentError("Expected a synchronous Joshua board with position joints");
+  tinyxml2::XMLDocument document;
+  if (document.Parse(info.original_xml.c_str()) != tinyxml2::XML_SUCCESS ||
+      !document.FirstChildElement("robot"))
+    return absl::InvalidArgumentError("Missing robot description");
+  ABSL_ASSIGN_OR_RETURN(
+      auto model, ReadJoints(*document.FirstChildElement("robot"), config.robot().joint_control()));
+  ABSL_ASSIGN_OR_RETURN(auto mapping, config::ValidateAndResolveJointMapping(config, model));
+  const auto board = mapping.boards.find(name->second);
+  if (board == mapping.boards.end() || board->second.owner != config::ControlBoardOwner::kJoshua)
+    return absl::InvalidArgumentError("Unknown or externally owned board: " + name->second);
+  std::vector<config::ResolvedControlJoint> joints;
+  for (auto& joint : mapping.joints) {
+    if (joint.actuator.board_name() != name->second) continue;
+    ABSL_RETURN_IF_ERROR(ValidateBoardSettings(board->second, joint));
+    const auto& model_name = config::ModelJointName(joint.actuator);
+    if (joints.size() >= info.joints.size())
+      return absl::InvalidArgumentError("Missing board joint: " + model_name);
+    const auto& declared = info.joints[joints.size()];
+    const auto channel = declared.parameters.find("channel");
+    const auto position = [](const auto& interfaces) {
+      return interfaces.size() == 1 && interfaces.front().name == "position" &&
+             interfaces.front().data_type == "double" && interfaces.front().size == 1;
+    };
+    if (declared.name != model_name || channel == declared.parameters.end() ||
+        channel->second != std::to_string(joint.channel.index()) ||
+        joint.capabilities.command != config::JointInterface::kPositionRadians ||
+        joint.capabilities.state != config::JointInterface::kPositionRadians ||
+        !position(declared.command_interfaces) || !position(declared.state_interfaces))
+      return absl::InvalidArgumentError("Incompatible board binding for joint " + model_name);
+    const auto& command = declared.command_interfaces.front();
+    const auto& limits = joint.capabilities.position_limits;
+    double lower, upper;
+    if (!absl::SimpleAtod(command.min, &lower) || !absl::SimpleAtod(command.max, &upper) ||
+        lower != limits.lower_rad || upper != limits.upper_rad || !command.initial_value.empty())
+      return absl::InvalidArgumentError("Incompatible command limits for joint " + model_name);
+    joints.push_back(std::move(joint));
+  }
+  if (joints.size() != info.joints.size())
+    return absl::InvalidArgumentError("Unexpected joints on board " + name->second);
+  return joints;
+}
 
 absl::StatusOr<ControlDescription> MapJointControl(
     const config::Config& config,

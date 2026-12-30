@@ -156,10 +156,13 @@ The [test](ros2_control_package_test.sh) runs `bazel test //ros2/control/...`
 through the matching Compose build service with the Jazzy, CPU and Python
 settings used for the package. This checks the version bounds in the Debian
 `Depends` field even when the image already contains the ROS libraries.
+The tests also extract the Debian payload and use Jazzy Resource Manager
+to load, activate, command and read back a Joshua mock board.
 The same service builds `//ros2/control:ros2_control_pkg`. The script installs
 `dist/u24/<x86|arm64>/joshua-ros2-control.deb` into a fresh container from
 the same image with networking disabled and no host device mounts. Expect
-`joshua-ros2-control-smoke` to print the loaded mock library, then exit 1
+`joshua-ros2-control-smoke` to print both the upstream mock and Joshua
+board library paths, then exit 1
 with a setup hint when the test supplies an ament index without the plugin.
 The test succeeds only when both checks pass. It provides no physical or
 control-loop evidence.

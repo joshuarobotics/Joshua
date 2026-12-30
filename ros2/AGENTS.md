@@ -34,8 +34,9 @@ loads from outside the adapter. Review runtime lookups and configuration separat
 
 The optional [control package](control/BUILD) depends on the upstream
 `ros-jazzy-ros2-control` 4.x metapackage (including Controller Manager and
-`hardware_interface`) and `ros-jazzy-pluginlib` 5.x. The optional Jazzy
-control image uses the same major versions. The [metadata test](control/package_metadata_test.py)
+`hardware_interface`) and `ros-jazzy-pluginlib` 5.x. The board adapter requires
+`hardware_interface` 4.50.0 or later in the 4.x series for the lifecycle API.
+The [metadata test](control/package_metadata_test.py)
 requires both version bounds for each dependency in the built Debian package.
 The [package test](../scripts/ros2_control_package_test.sh) prints the
 resolved Debian revisions. The versions tested on amd64 and arm64
@@ -43,8 +44,8 @@ were ros2_control 4.50.0 and pluginlib 5.4.6. Rebuild with the matching
 Jazzy environment when updating these dependencies.
 
 The [smoke executable](control/plugin_smoke.cc) uses pluginlib to construct
-only `mock_components/GenericSystem` as a `hardware_interface::SystemInterface`.
-The instance is destroyed before the loader. It never initializes or activates
+`mock_components/GenericSystem` and `joshua_control/BoardSystem` as
+`hardware_interface::SystemInterface` instances. It never initializes or activates
 hardware, reads a preset, or starts `ros2_control_node`. The control package
 is separate from the launcher and the hardware drivers. Existing presets on
 both ROS distributions keep their current execution paths.
@@ -54,7 +55,10 @@ The [Docker entrypoint](../docker/entrypoint.sh) sources
 uses the ament resource index under `share/ament_index/resource_index/`.
 In the Jazzy prefix, `hardware_interface__pluginlib__plugin/hardware_interface`
 points to `share/hardware_interface/mock_components_plugin_description.xml`.
-The declared library resolves to `lib/libmock_components.so`. Keep the sourced
+The declared library resolves to `lib/libmock_components.so`. The
+`joshua_control` entry in the same index points to
+`share/joshua_control/joshua_control.xml` and loads
+`lib/libjoshua_board_system.so`. Keep the sourced
 `LD_LIBRARY_PATH`, including `/opt/ros/jazzy/lib` and the vendor library
 directories, for its dependencies. See the [build and smoke commands](../scripts/AGENTS.md#jazzy-control-package).
 
@@ -103,8 +107,7 @@ supply their own measured positions.
 
 | Bus owner | Hardware declaration |
 |---|---|
-| Mock | `mock_components/GenericSystem` |
-| Joshua Feetech | `joshua_control/BoardSystem` referencing the preset by `board_name` |
+| Joshua mock or Feetech | `joshua_control/BoardSystem` referencing the preset by `board_name` |
 | External | Explicit offline test double only. Append `BOARD=mock_components/GenericSystem` for each entry in `vendor_boards`. |
 
 For example, quote `'arm=left=mock_components/GenericSystem'` for a vendor
@@ -123,9 +126,39 @@ for position. The command array follows preset order, including across
 boards. Regenerate both files after editing the preset or model.
 
 The generator checks the description with the Jazzy parser. It does not
-load plugins, probe devices or launch the manager. The Joshua board class
-is a declaration for the adapter. Run `./scripts/ros2_control_package_test.sh`
-to check the mapping with the Jazzy URDF and ROS parameter parsers.
+load plugins, probe devices or launch the manager. Regenerate older mock
+descriptions that used `mock_components/GenericSystem` for Joshua boards.
+
+## Joshua BoardSystem lifecycle
+
+The process loading [BoardSystem](control/board_system.cc) must set
+`JOSHUA_CONTROL_CONFIG` to the absolute path of the same pbtxt used for
+generation. Keep the preset unchanged for the life of the process. The
+description carries no file path or serial endpoint. Each instance reads
+its preset at initialization and checks the board owner, ordered joints,
+channels, limits and position interfaces against the description before I/O.
+Only synchronous, Joshua-owned boards are supported.
+
+Configure opens one [exclusive board session](../robot/board/AGENTS.md#selection-and-channel-contract)
+and uses [ActionFactory](../robot/action/AGENTS.md#architecture-contract) to
+create motors on its channels. Activation on a physical board always requires
+measured-position enable, independent of the legacy torque-enable option.
+STS3215 requires `move_speed` in 1–32767. Readback publishes a complete board
+sample in radians. The mock initializes from the generated state values.
+
+Supply one fresh position per joint on the board for each command batch.
+Activation, deactivation and interface switches clear pending commands.
+A write consumes the batch once. All unset (NaN) values send no new target.
+A partial batch or driver rejection faults the system before any target
+writes. A bus failure can still interrupt a batch after earlier writes.
+Faults inhibit further commands and attempt disable in reverse activation
+order, including the joint whose activation failed. An unconfirmed disable
+blocks reuse of that instance. Cleanup releases motors before the board
+without issuing idle targets or shutting down unrelated boards.
+
+Run `./scripts/ros2_control_package_test.sh` for the parser, fake bus and
+packaged Resource Manager tests. These synchronous calls provide no
+deadline, watchdog, physical stop guarantee or controller orchestration.
 
 ## Component source layout and shared utilities
 

@@ -24,6 +24,7 @@ test -x /opt/ros/jazzy/lib/controller_manager/ros2_control_node
 loaded=$(joshua-ros2-control-smoke)
 echo "$loaded"
 grep -Fq 'Loaded mock_components/GenericSystem from /opt/ros/jazzy/lib/libmock_components.so' <<<"$loaded"
+grep -Fq 'Loaded joshua_control/BoardSystem from /opt/ros/jazzy/lib/libjoshua_board_system.so' <<<"$loaded"
 
 prefix=$(mktemp -d)
 mkdir -p "$prefix/share/ament_index/resource_index/packages"
