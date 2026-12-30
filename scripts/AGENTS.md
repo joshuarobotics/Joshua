@@ -146,6 +146,9 @@ docker compose build build-control-u24-x86
 ```
 
 For ARM64, use a native ARM64 host or Docker with ARM64 emulation enabled.
+The control build and tests use `--config=control-arm64` so the mapper
+and plugin link Joshua code directly. The core `arm64-base` configuration
+uses shared libraries that are only available in the Bazel output tree.
 
 ```bash
 docker compose build build-control-u24-arm64

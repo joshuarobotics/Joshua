@@ -3,13 +3,13 @@ set -euo pipefail
 
 arch=${1:-x86}
 case "$arch" in
-  x86) expected=amd64 ;;
-  arm64) expected=arm64 ;;
+  x86) expected=amd64; config=x86-base ;;
+  arm64) expected=arm64; config=control-arm64 ;;
   *) echo "Usage: $0 [x86|arm64]" >&2; exit 2 ;;
 esac
 
 service="build-control-u24-$arch"
-docker compose run --rm "$service" bazel test --config=u24 --config="${arch}-base" \
+docker compose run --rm "$service" bazel test --config=u24 --config="$config" \
   --@rules_python//python/config_settings:python_version=3.12 //ros2/control/...
 TARGET=//ros2/control:ros2_control_pkg docker compose run --rm "$service"
 image=$(docker compose config --images "$service")
