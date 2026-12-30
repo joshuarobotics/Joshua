@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <string>
 
 #include "absl/status/status.h"
 #include "firmware/common/joshua_wire_ethercat.h"
@@ -12,6 +13,8 @@
 namespace robot::comm {
 
 inline absl::Status ValidateSerialConfig(const SerialConfig& config) {
+  if (config.port().find('\0') != std::string::npos)
+    return absl::InvalidArgumentError("Serial port cannot contain NUL bytes");
   if (config.port().empty() || config.baudrate() == 0 || config.baudrate() > INT_MAX)
     return absl::InvalidArgumentError("Serial requires a port and baudrate in 1..INT_MAX");
   if ((config.has_exchange_timeout_ms() &&

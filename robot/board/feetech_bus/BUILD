@@ -16,6 +16,10 @@ cc_library(
     name = "feetech_bus_config",
     srcs = ["feetech_bus_config.cc"],
     hdrs = ["feetech_bus_config.h"],
+    implementation_deps = [
+        "//robot/comm/factory:comm_config_validation",
+        "//robot/comm/serial:serial_config_validation",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         ":feetech_protocol",

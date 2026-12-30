@@ -41,7 +41,8 @@ Board identity is distinct from transport peripherals and actuator drive hardwar
 
 Configuration validation and board initialization both call
 [`ValidateFeetechBusConfig`](feetech_bus/feetech_bus_config.cc) before
-creating a transport. Each bus requires at least one `SERVO_BUS_UART`
+creating a transport. The serial port, baud rate and caller-sized message
+settings must be valid even for an unused board. Each bus requires at least one `SERVO_BUS_UART`
 channel. Channel indices and servo IDs must each be unique on the bus.
 Servo IDs range from 1 through 253. Zero is unset in Joshua.
 `move_time_ms` must fit the unsigned 16-bit millisecond register.

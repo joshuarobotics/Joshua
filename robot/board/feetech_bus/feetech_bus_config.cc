@@ -6,6 +6,8 @@
 
 #include "absl/strings/str_cat.h"
 #include "robot/board/feetech_bus/feetech_protocol.h"
+#include "robot/comm/factory/comm_config_validation.h"
+#include "robot/comm/serial/serial_config_validation.h"
 
 namespace robot::board {
 namespace {
@@ -38,11 +40,11 @@ absl::Status ValidateFeetechBusConfig(const Board& config) {
     return absl::InvalidArgumentError(
         absl::StrCat("Board '", config.name(), "' is not a FEETECH_BUS board."));
   }
-  if (config.comm().comm_type() != robot::comm::CommType::SERIAL ||
-      !config.comm().has_serial_config()) {
+  auto serial = comm::ValidateSerialCommConfig(config.comm());
+  if (serial.ok()) serial = comm::ValidateSerialConfig(config.comm().serial_config());
+  if (!serial.ok())
     return absl::InvalidArgumentError(
-        absl::StrCat("FEETECH_BUS board '", config.name(), "' requires SERIAL comm config."));
-  }
+        absl::StrCat("FEETECH_BUS board '", config.name(), "': ", serial.message()));
   if (config.comm().transport_type() != robot::comm::TransportType::MESSAGE) {
     return absl::InvalidArgumentError(
         absl::StrCat("FEETECH_BUS board '", config.name(), "' requires MESSAGE transport."));
