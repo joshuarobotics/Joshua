@@ -61,6 +61,7 @@ class FeetechBusBoardTest : public ::testing::Test {
     transport_ = std::make_shared<FakeCallerSizedMessageTransport>();
     robot::comm::CommFactory::SetCommTransportFactoryForTesting(
         [this](const robot::comm::Comm&) -> absl::StatusOr<robot::comm::CommTransport> {
+          ++transport_creations_;
           return robot::comm::CommTransport{
               std::static_pointer_cast<robot::comm::MessageTransport>(transport_)};
         });
@@ -77,6 +78,7 @@ class FeetechBusBoardTest : public ::testing::Test {
     transport_->QueueResponse(MakeStatusResponse(servo_id, /*error=*/0, {return_level}));
   }
 
+  int transport_creations_ = 0;
   std::shared_ptr<FakeCallerSizedMessageTransport> transport_;
 };
 
@@ -88,6 +90,17 @@ TEST_F(FeetechBusBoardTest, InitIdentifiesEveryConfiguredServo) {
 
   EXPECT_TRUE(status.ok()) << status;
   EXPECT_EQ(transport_->exchange_calls_, 3);
+}
+
+TEST_F(FeetechBusBoardTest, InitRejectsMovementTimeOverflowBeforeIdentification) {
+  auto config = MakeArmBusBoard();
+  config.mutable_channels(0)->mutable_servo_bus()->set_move_time_ms(65536);
+  FeetechBusBoard board;
+  EXPECT_EQ(board.Init(config).code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(transport_->exchange_calls_, 0);
+  config.mutable_channels(0)->mutable_servo_bus()->set_move_time_ms(65535);
+  QueueIdentifyAcks(5);
+  EXPECT_TRUE(board.Init(config).ok());
 }
 
 TEST_F(FeetechBusBoardTest, InitFailsWhenServoDoesNotRespond) {
@@ -105,6 +118,15 @@ TEST_F(FeetechBusBoardTest, InitRejectsWrongBoardType) {
   FeetechBusBoard board;
 
   EXPECT_EQ(board.Init(config).code(), absl::StatusCode::kInvalidArgument);
+}
+
+TEST_F(FeetechBusBoardTest, InitRejectsMissingBaudrateBeforeCreatingTransport) {
+  auto config = MakeArmBusBoard();
+  config.mutable_comm()->mutable_serial_config()->clear_baudrate();
+  FeetechBusBoard board;
+  EXPECT_EQ(board.Init(config).code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(transport_creations_, 0);
+  EXPECT_EQ(transport_->exchange_calls_, 0);
 }
 
 TEST_F(FeetechBusBoardTest, InitRejectsWrongSerialAdapterBeforeSending) {
@@ -143,6 +165,23 @@ TEST_F(FeetechBusBoardTest, RejectsInvalidServoIdsBeforeIdentifyingAnyChannel) {
   EXPECT_TRUE(board.Init(config).ok());
 }
 
+TEST_F(FeetechBusBoardTest, RejectsDuplicateIndexBeforeCreatingTransport) {
+  auto config = MakeArmBusBoard();
+  auto* second = config.add_channels();
+  *second = config.channels(0);
+  second->mutable_servo_bus()->set_servo_id(6);
+  QueueIdentifyAcks(5);
+  QueueIdentifyAcks(6);
+  FeetechBusBoard board;
+  EXPECT_EQ(board.Init(config).code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(transport_creations_, 0);
+  EXPECT_EQ(transport_->exchange_calls_, 0);
+  second->set_index(2);
+  ASSERT_TRUE(board.Init(config).ok());
+  EXPECT_EQ(transport_creations_, 1);
+  EXPECT_EQ(transport_->exchange_calls_, 6);
+}
+
 TEST_F(FeetechBusBoardTest, InitRejectsDuplicateServoId) {
   auto config = MakeArmBusBoard();
   auto* channel = config.add_channels();
@@ -152,6 +191,8 @@ TEST_F(FeetechBusBoardTest, InitRejectsDuplicateServoId) {
   FeetechBusBoard board;
 
   EXPECT_EQ(board.Init(config).code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(transport_creations_, 0);
+  EXPECT_EQ(transport_->exchange_calls_, 0);
 }
 
 TEST_F(FeetechBusBoardTest, OpenChannelEnableWritesTorqueEnableRegister) {

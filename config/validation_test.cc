@@ -135,6 +135,85 @@ TEST(ValidationTest, FeetechServoIdsMustFitAnIndividualWireAddress) {
   }
 }
 
+TEST(ValidationTest, Sts3215IdleCalibrationUsesTheHardwareRange) {
+  auto cfg = MakeConfig();
+  auto* robot = cfg.mutable_robot();
+  robot->clear_perceptions();
+  auto* action = robot->mutable_actions()->add_single_actions();
+  action->set_action_type(robot::action::ACTUATOR);
+  action->mutable_node()->set_node_type(ros2::node::ACTUATOR_SUBSCRIBER);
+  auto* actuator = action->mutable_actuator();
+  actuator->set_motor_type(robot::action::MOTOR_STS3215);
+  actuator->set_board_name("bus");
+  actuator->set_channel(1);
+  actuator->set_operational_lower_limit(858);
+  actuator->set_operational_upper_limit(2048);
+  auto* sts = actuator->mutable_sts3215_config();
+  for (float idle : {0.0f, 847.0f, 1024.0f, 4095.0f}) {
+    sts->set_idle_position(idle);
+    EXPECT_TRUE(ValidateConfig(cfg).ok()) << idle;
+  }
+  for (float idle : {-1.0f,
+                     4096.0f,
+                     std::numeric_limits<float>::quiet_NaN(),
+                     std::numeric_limits<float>::infinity(),
+                     -std::numeric_limits<float>::infinity()}) {
+    sts->set_idle_position(idle);
+    const auto status = ValidateConfig(cfg);
+    EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument) << idle;
+    EXPECT_NE(status.message().find("idle_position"), std::string::npos);
+  }
+}
+
+TEST(ValidationTest, UnusedFeetechBoardsStillRequireValidSerialSettings) {
+  auto cfg = MakeConfig();
+  cfg.mutable_robot()->clear_perceptions();
+  auto* serial = cfg.mutable_robot()->mutable_boards(0)->mutable_comm()->mutable_serial_config();
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  serial->clear_port();
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  serial->set_port("/arm\0other", 10);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  serial->set_port("/offline/arm");
+  for (auto baudrate : {0u, UINT32_MAX}) {
+    serial->set_baudrate(baudrate);
+    EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  }
+  serial->set_baudrate(1000000);
+  serial->set_exchange_timeout_ms(1);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  serial->clear_exchange_timeout_ms();
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, FeetechChecksTheEntireBusWithoutOpeningIt) {
+  auto cfg = MakeConfig();
+  auto* board = cfg.mutable_robot()->mutable_boards(0);
+  auto* second = board->add_channels();
+  *second = board->channels(0);
+  second->set_index(2);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  second->mutable_servo_bus()->set_servo_id(2);
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  second->set_index(1);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  second->set_index(2);
+  second->set_drive(robot::board::STEP_DIR);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  second->set_drive(robot::board::SERVO_BUS_UART);
+  board->mutable_comm()->mutable_serial_config()->set_message_adapter(robot::comm::JOSHUA_WIRE);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+}
+
+TEST(ValidationTest, FeetechMoveTimeMustFitTheWireRegister) {
+  auto cfg = MakeConfig();
+  auto* servo = cfg.mutable_robot()->mutable_boards(0)->mutable_channels(0)->mutable_servo_bus();
+  for (uint32_t ms : {0u, 65535u, 65536u, UINT32_MAX}) {
+    servo->set_move_time_ms(ms);
+    EXPECT_EQ(ValidateConfig(cfg).ok(), ms <= 65535) << ms;
+  }
+}
+
 TEST(ValidationTest, ValidatesNamedReplayOnlyWhenConfigured) {
   Config config;
   auto* policy = config.mutable_ai()->mutable_action_policy();
@@ -527,8 +606,42 @@ TEST(ValidationTest, ValidatesRobotClockWithoutOpeningDevice) {
   EXPECT_EQ(ValidateConfig(config).code(), absl::StatusCode::kInvalidArgument);
 }
 
+void AddJoshuaWireStepper(config::Robot& robot, const std::string& name, const std::string& port) {
+  auto& jw_board = *robot.add_boards();
+  jw_board.set_name(name);
+  jw_board.mutable_comm()->set_comm_type(robot::comm::SERIAL);
+  jw_board.mutable_comm()->set_transport_type(robot::comm::MESSAGE);
+  jw_board.set_board_type(robot::board::ESP32);
+  jw_board.set_protocol(robot::board::JOSHUA_WIRE);
+  auto* serial = jw_board.mutable_comm()->mutable_serial_config();
+  serial->set_port(port);
+  serial->set_baudrate(115200);
+  serial->set_message_adapter(robot::comm::JOSHUA_WIRE);
+  auto* channel = jw_board.add_channels();
+  channel->set_index(0);
+  channel->set_drive(robot::board::STEP_DIR);
+  auto* step = channel->mutable_step_dir();
+  step->set_max_pulse_rate_hz(1000);
+  step->set_step_pin(2);
+  step->set_dir_pin(3);
+  step->set_enable_pin(4);
+  auto* action = robot.mutable_actions()->add_single_actions();
+  action->set_action_type(robot::action::ACTUATOR);
+  action->mutable_node()->set_id(1);
+  action->mutable_node()->set_node_type(ros2::node::ACTUATOR_SUBSCRIBER);
+  action->mutable_actuator()->set_actuator_name(name);
+  action->mutable_actuator()->set_board_name(name);
+  action->mutable_actuator()->set_motor_type(robot::action::MOTOR_STEPPER_NEMA17);
+}
+
+config::Config MakeJoshuaWireConfig() {
+  config::Config config;
+  AddJoshuaWireStepper(*config.mutable_robot(), "jw", "/test/bus");
+  return config;
+}
+
 TEST(ValidationTest, SerialMessagesRequireAnExplicitAdapter) {
-  auto config = MakeConfig();
+  auto config = MakeJoshuaWireConfig();
   auto* serial = config.mutable_robot()->mutable_boards(0)->mutable_comm()->mutable_serial_config();
   serial->clear_message_adapter();
   EXPECT_EQ(ValidateConfig(config).code(), absl::StatusCode::kInvalidArgument);
@@ -545,8 +658,10 @@ TEST(ValidationTest, RejectsMissingBoardAndChannel) {
   robot.mutable_boards(0)->set_name("other");
   EXPECT_EQ(ValidateConfig(config).code(), absl::StatusCode::kNotFound);
   robot.mutable_boards(0)->set_name("bus");
-  robot.mutable_boards(0)->clear_channels();
+  robot.mutable_boards(0)->mutable_channels(0)->set_index(2);
   EXPECT_EQ(ValidateConfig(config).code(), absl::StatusCode::kNotFound);
+  robot.mutable_boards(0)->clear_channels();
+  EXPECT_EQ(ValidateConfig(config).code(), absl::StatusCode::kInvalidArgument);
 }
 TEST(ValidationTest, BoardSensorsSharePortOnlyWithinOneNode) {
   auto config = MakeConfig();
@@ -557,6 +672,38 @@ TEST(ValidationTest, BoardSensorsSharePortOnlyWithinOneNode) {
   robot.mutable_perceptions()->mutable_single_perceptions(1)->mutable_node()->set_id(2);
   EXPECT_EQ(ValidateConfig(config).code(), absl::StatusCode::kInvalidArgument);
 }
+TEST(ValidationTest, MissingSerialDevicesShareIdentityThroughSymlinks) {
+  const auto dir = std::filesystem::path(::testing::TempDir()) / "offline-ports";
+  std::filesystem::create_directories(dir);
+  std::filesystem::create_directory_symlink("missing", dir / "by-path");
+  std::filesystem::create_symlink("by-path/port", dir / "serial");
+  std::filesystem::create_symlink(dir / "serial", dir / "arm");
+  auto cfg = MakeConfig();
+  auto* robot = cfg.mutable_robot();
+  robot->mutable_boards(0)->mutable_comm()->mutable_serial_config()->set_port(
+      (dir / "missing/port").string());
+  auto* second = robot->add_boards();
+  *second = robot->boards(0);
+  second->set_name("other");
+  auto* sensor = robot->mutable_perceptions()->add_single_perceptions();
+  *sensor = robot->perceptions().single_perceptions(0);
+  sensor->set_sensor_name("other_joint");
+  sensor->mutable_sts3215_encoder_config()->set_board_name("other");
+  sensor->mutable_node()->set_id(2);
+  auto* serial = second->mutable_comm()->mutable_serial_config();
+  for (const auto* alias : {"arm", "serial", "by-path/port"}) {
+    serial->set_port((dir / alias).string());
+    EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument) << alias;
+  }
+  serial->set_port((dir / "by-path/another").string());
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  std::filesystem::create_symlink("cycle", dir / "cycle");
+  serial->set_port((dir / "cycle").string());
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  EXPECT_FALSE(std::filesystem::exists(dir / "missing"));
+  std::filesystem::remove_all(dir);
+}
+
 TEST(ValidationTest, SerialAliasesShareOwnershipAndTimingPolicy) {
   const int master = posix_openpt(O_RDWR | O_NOCTTY);
   ASSERT_GE(master, 0);
@@ -598,12 +745,16 @@ TEST(ValidationTest, SerialAliasesShareOwnershipAndTimingPolicy) {
   second_board->mutable_comm()->mutable_serial_config()->set_post_open_settle_ms(1);
   EXPECT_EQ(ValidateConfig(config).code(), absl::StatusCode::kInvalidArgument);
   second_board->mutable_comm()->mutable_serial_config()->set_post_open_settle_ms(0);
-  for (auto& board : *robot->mutable_boards()) {
-    board.mutable_comm()->mutable_serial_config()->set_message_adapter(robot::comm::JOSHUA_WIRE);
-  }
-  EXPECT_TRUE(ValidateConfig(config).ok());
-  second_board->mutable_comm()->mutable_serial_config()->set_exchange_timeout_ms(101);
-  EXPECT_EQ(ValidateConfig(config).code(), absl::StatusCode::kInvalidArgument);
+  auto wire = MakeJoshuaWireConfig();
+  wire.mutable_robot()->mutable_boards(0)->mutable_comm()->mutable_serial_config()->set_port(port);
+  AddJoshuaWireStepper(*wire.mutable_robot(), "second", alias.string());
+  ASSERT_TRUE(ValidateConfig(wire).ok());
+  wire.mutable_robot()
+      ->mutable_boards(1)
+      ->mutable_comm()
+      ->mutable_serial_config()
+      ->set_exchange_timeout_ms(101);
+  EXPECT_EQ(ValidateConfig(wire).code(), absl::StatusCode::kInvalidArgument);
 }
 TEST(ValidationTest, DirectAndBoardSensorsCannotOpenSamePortInDifferentNodes) {
   auto config = MakeConfig();
@@ -797,12 +948,7 @@ TEST(ValidationTest, RejectsIncompleteSensorDefinitions) {
 }
 
 TEST(ValidationTest, RejectsInvalidSerialTimingWithoutHardware) {
-  auto config = MakeConfig();
-  config.mutable_robot()
-      ->mutable_boards(0)
-      ->mutable_comm()
-      ->mutable_serial_config()
-      ->set_message_adapter(robot::comm::JOSHUA_WIRE);
+  auto config = MakeJoshuaWireConfig();
   auto* serial = config.mutable_robot()->mutable_boards(0)->mutable_comm()->mutable_serial_config();
   serial->set_exchange_timeout_ms(0);
   EXPECT_EQ(ValidateConfig(config).code(), absl::StatusCode::kInvalidArgument);
@@ -834,21 +980,10 @@ TEST(ValidationTest, SerialIoPolicyIsValidatedBeforeHardwareAccess) {
 }
 
 TEST(ValidationTest, SharedSerialPortRequiresSameTimingPolicy) {
-  auto config = MakeConfig();
-  config.mutable_robot()
-      ->mutable_boards(0)
-      ->mutable_comm()
-      ->mutable_serial_config()
-      ->set_message_adapter(robot::comm::JOSHUA_WIRE);
+  auto config = MakeJoshuaWireConfig();
   auto* robot = config.mutable_robot();
-  auto second_board = robot->boards(0);
-  second_board.set_name("second");
-  second_board.mutable_comm()->mutable_serial_config()->set_exchange_timeout_ms(100);
-  *robot->add_boards() = second_board;
-  auto sensor = robot->perceptions().single_perceptions(0);
-  sensor.set_sensor_name("second_joint");
-  sensor.mutable_sts3215_encoder_config()->set_board_name("second");
-  *robot->mutable_perceptions()->add_single_perceptions() = sensor;
+  AddJoshuaWireStepper(*robot, "second", "/test/bus");
+  robot->mutable_boards(1)->mutable_comm()->mutable_serial_config()->set_exchange_timeout_ms(100);
   EXPECT_TRUE(ValidateConfig(config).ok());  // Explicit 100 equals the JoshuaWire default.
   auto* policy =
       robot->mutable_boards(1)->mutable_comm()->mutable_serial_config()->mutable_io_policy();
@@ -866,34 +1001,16 @@ config::Config MakeMixedSerialConfig() {
   auto* robot = config.mutable_robot();
   robot->clear_perceptions();
   robot->mutable_boards(0)->mutable_comm()->mutable_serial_config()->set_baudrate(115200);
-  auto jw_board = robot->boards(0);
-  jw_board.set_name("jw");
-  jw_board.set_board_type(robot::board::ESP32);
-  jw_board.set_protocol(robot::board::JOSHUA_WIRE);
-  auto* serial = jw_board.mutable_comm()->mutable_serial_config();
-  serial->set_message_adapter(robot::comm::JOSHUA_WIRE);
-  serial->set_exchange_timeout_ms(500);
-  jw_board.clear_channels();
-  auto* channel = jw_board.add_channels();
-  channel->set_index(0);
-  channel->set_drive(robot::board::STEP_DIR);
-  auto* step = channel->mutable_step_dir();
-  step->set_max_pulse_rate_hz(1000);
-  step->set_step_pin(2);
-  step->set_dir_pin(3);
-  step->set_enable_pin(4);
-  *robot->add_boards() = jw_board;
-  for (const auto& board : robot->boards()) {
-    auto* action = robot->mutable_actions()->add_single_actions();
-    action->mutable_node()->set_id(1);
-    action->mutable_node()->set_node_type(ros2::node::ACTUATOR_SUBSCRIBER);
-    action->mutable_actuator()->set_actuator_name(board.name());
-    action->mutable_actuator()->set_board_name(board.name());
-    action->mutable_actuator()->set_channel(board.channels(0).index());
-    action->mutable_actuator()->set_motor_type(board.board_type() == robot::board::ESP32
-                                                   ? robot::action::MOTOR_STEPPER_NEMA17
-                                                   : robot::action::MOTOR_STS3215);
-  }
+  auto* action = robot->mutable_actions()->add_single_actions();
+  action->set_action_type(robot::action::ACTUATOR);
+  action->mutable_node()->set_id(1);
+  action->mutable_node()->set_node_type(ros2::node::ACTUATOR_SUBSCRIBER);
+  action->mutable_actuator()->set_actuator_name("bus");
+  action->mutable_actuator()->set_board_name("bus");
+  action->mutable_actuator()->set_channel(1);
+  action->mutable_actuator()->set_motor_type(robot::action::MOTOR_STS3215);
+  AddJoshuaWireStepper(*robot, "jw", "/test/bus");
+  robot->mutable_boards(1)->mutable_comm()->mutable_serial_config()->set_exchange_timeout_ms(500);
   return config;
 }
 

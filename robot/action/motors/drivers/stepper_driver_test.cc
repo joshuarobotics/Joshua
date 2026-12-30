@@ -1,10 +1,12 @@
 #include "robot/action/motors/drivers/stepper_driver.h"
 
+#include <cmath>
 #include <limits>
 #include <memory>
 
 #include "absl/status/status.h"
 #include "gtest/gtest.h"
+#include "robot/action/motors/position_units.h"
 #include "robot/action/proto/action_packet.pb.h"
 #include "robot/board/interfaces/board_channel.h"
 
@@ -219,6 +221,58 @@ TEST(StepperDriverTest, TeardownPrioritizesDisableFailureWhenBothCommandsFail) {
   EXPECT_EQ(driver.Teardown(), channel->disable_status_);
   EXPECT_EQ(channel->set_target_calls_, 1);
   EXPECT_EQ(channel->disable_calls_, 1);
+}
+
+TEST(StepperDriverTest, AcceptsExactEndpointsAndRejectsAdjacentOutsideValuesBeforeWrites) {
+  for (double upper : {13.0, 29.0}) {
+    const double lower = upper == 13 ? -13 : 15;
+    auto channel = std::make_shared<RecordingChannel>();
+    auto actuator = MakeStepperActuator();
+    actuator.set_operational_lower_limit(lower);
+    actuator.set_operational_upper_limit(upper);
+    actuator.mutable_stepper_config()->set_steps_per_degree(8);
+    StepperDriver driver(channel, actuator);
+    ASSERT_TRUE(driver.Init().ok());
+    ActionPacket packet;
+    auto* joint = packet.mutable_joint();
+    joint->set_joint_name("stepper_1");
+    joint->set_velocity(20);
+    for (auto encoding : {JointCommand::POSITION_NATIVE, JointCommand::POSITION_SI}) {
+      joint->set_position_encoding(encoding);
+      for (double degrees : {lower, upper}) {
+        const double endpoint =
+            encoding == JointCommand::POSITION_SI ? kDegrees.ToRadians(degrees) : degrees;
+        joint->set_position(endpoint);
+        ASSERT_TRUE(driver.SetAction(packet).ok()) << degrees;
+        EXPECT_EQ(channel->last_value_, degrees * 8);
+        const int writes = channel->set_target_calls_;
+        joint->set_position(std::nextafter(endpoint, degrees == lower ? -100.0 : 100.0));
+        EXPECT_EQ(driver.SetAction(packet).code(), absl::StatusCode::kInvalidArgument) << degrees;
+        EXPECT_EQ(channel->set_target_calls_, writes);
+      }
+    }
+  }
+}
+
+TEST(StepperDriverTest, RadiansAndNativeDegreesApplyConfiguredGearingOnce) {
+  auto channel = std::make_shared<RecordingChannel>();
+  auto actuator = MakeStepperActuator();
+  actuator.mutable_stepper_config()->set_steps_per_degree(8);
+  actuator.mutable_stepper_config()->set_gear_ratio(2.5f);
+  StepperDriver driver(channel, actuator);
+  ASSERT_TRUE(driver.Init().ok());
+  ActionPacket packet;
+  auto* joint = packet.mutable_joint();
+  joint->set_joint_name("stepper_1");
+  joint->set_position_encoding(JointCommand::POSITION_SI);
+  joint->set_position(-3.14159265358979323846 / 8);
+  ASSERT_TRUE(driver.SetAction(packet).ok());
+  EXPECT_EQ(channel->last_value_, -450);
+  joint->set_position_encoding(JointCommand::POSITION_NATIVE);
+  joint->set_position(-22.5);
+  ASSERT_TRUE(driver.SetAction(packet).ok());
+  EXPECT_EQ(channel->last_value_, -450);
+  EXPECT_EQ(channel->set_target_calls_, 2);
 }
 
 TEST(StepperDriverTest, JointCommandConvertsPositionAndRejectsUnsupportedFieldsBeforeWrites) {

@@ -90,8 +90,9 @@ device number, so aliases share one serial handle, I/O lock and timing policy.
 One JoshuaWire board name owns that device for the board cache lifetime.
 Config preflight uses the same identity for ownership and serial-policy checks,
 reading filesystem metadata without opening devices. Absent devices use normalized
-absolute paths, allowing offline validation; unresolved aliases cannot establish
-device equivalence until their targets exist.
+absolute paths for offline validation. A dangling symlink and the missing path
+it names share a key, including chains and directory aliases. Without a link
+or device node on disk, two different names cannot establish equivalence.
 
 `post_open_settle_ms` defaults to zero and applies once per physical open.
 Consumers of a port must agree on baudrate, settle policy, and effective `io_policy`. JoshuaWire adapters

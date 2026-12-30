@@ -13,11 +13,29 @@ cc_library(
 )
 
 cc_library(
+    name = "feetech_bus_config",
+    srcs = ["feetech_bus_config.cc"],
+    hdrs = ["feetech_bus_config.h"],
+    implementation_deps = [
+        "//robot/comm/factory:comm_config_validation",
+        "//robot/comm/serial:serial_config_validation",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":feetech_protocol",
+        "//robot/board/proto:board_cc_proto",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+    ],
+)
+
+cc_library(
     name = "feetech_bus_board",
     srcs = ["feetech_bus_board.cc"],
     hdrs = ["feetech_bus_board.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":feetech_bus_config",
         ":feetech_protocol",
         "//robot/board/interfaces:board_interfaces",
         "//robot/board/proto:board_cc_proto",

@@ -1,10 +1,12 @@
 #include "robot/action/motors/drivers/sts3215_driver.h"
 
+#include <cmath>
 #include <limits>
 #include <memory>
 
 #include "absl/status/status.h"
 #include "gtest/gtest.h"
+#include "robot/action/motors/position_units.h"
 #include "robot/action/proto/action_packet.pb.h"
 #include "robot/board/interfaces/board_channel.h"
 
@@ -156,6 +158,21 @@ TEST(Sts3215DriverTest, SetTorqueZeroDisablesChannel) {
   EXPECT_EQ(channel->enable_calls_, 0);
 }
 
+TEST(Sts3215DriverTest, RejectsInvalidIdlePositionsBeforeAnyTargetWrite) {
+  auto channel = std::make_shared<RecordingChannel>();
+  auto actuator = MakeServoActuator();
+  for (float idle : {-1.0f,
+                     4096.0f,
+                     std::numeric_limits<float>::quiet_NaN(),
+                     std::numeric_limits<float>::infinity()}) {
+    actuator.mutable_sts3215_config()->set_idle_position(idle);
+    Sts3215Driver driver(channel, actuator);
+    EXPECT_FALSE(driver.Init().ok());
+    EXPECT_FALSE(driver.SetIdlePosition().ok());
+    EXPECT_EQ(channel->set_target_calls_, 0);
+  }
+}
+
 TEST(Sts3215DriverTest, SetIdlePositionBypassesOperationalLimits) {
   auto channel = std::make_shared<RecordingChannel>();
   Sts3215Driver driver(channel, MakeServoActuator());
@@ -179,6 +196,32 @@ TEST(Sts3215DriverTest, SetActionSurfacesChannelFailure) {
   packet.mutable_joint()->set_position(2070.0f);
 
   EXPECT_EQ(driver.SetAction(packet).code(), absl::StatusCode::kUnavailable);
+}
+
+TEST(Sts3215DriverTest, AcceptsExactPositionEndpointsAndRejectsAdjacentOutsideValues) {
+  auto channel = std::make_shared<RecordingChannel>();
+  auto actuator = MakeServoActuator();
+  actuator.set_operational_lower_limit(504);
+  actuator.set_operational_upper_limit(895);
+  Sts3215Driver driver(channel, actuator);
+  ASSERT_TRUE(driver.Init().ok());
+  ActionPacket packet;
+  auto* command = packet.mutable_joint();
+  command->set_joint_name(actuator.actuator_name());
+  for (auto encoding : {JointCommand::POSITION_SI, JointCommand::POSITION_NATIVE}) {
+    command->set_position_encoding(encoding);
+    for (double ticks : {504.0, 895.0}) {
+      const double endpoint =
+          encoding == JointCommand::POSITION_SI ? kSts3215Ticks.ToRadians(ticks) : ticks;
+      command->set_position(endpoint);
+      ASSERT_TRUE(driver.SetAction(packet).ok()) << encoding << " " << ticks;
+      EXPECT_EQ(channel->last_value_, ticks);
+      const int writes = channel->set_target_calls_;
+      command->set_position(std::nextafter(endpoint, ticks == 504 ? 0.0 : 1000.0));
+      EXPECT_EQ(driver.SetAction(packet).code(), absl::StatusCode::kInvalidArgument);
+      EXPECT_EQ(channel->set_target_calls_, writes);
+    }
+  }
 }
 
 TEST(Sts3215DriverTest, JointCommandConvertsPositionAndRejectsUnsupportedFieldsBeforeWrites) {

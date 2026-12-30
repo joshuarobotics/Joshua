@@ -22,6 +22,21 @@ stop. Normal disable releases the actuator and preserves an existing
 interlock. Only explicit recovery can acknowledge a completed stop. See the
 [ROS control lifecycle](../../ros2/AGENTS.md#shared-control-lifecycle).
 
+Use the [rotary position scales](motors/position_units.h) for conversions
+between radians and fixed angular units. The STS3215 command, feedback
+and validation paths use the same 4096 ticks per revolution. The stepper
+driver converts radians to degrees before applying the configured steps
+per degree and gear ratio. Device limits and gearing stay outside the scale.
+
+Stepper and STS3215 position limits are inclusive. Both drivers compare
+the original command with limits in its declared units before sending
+speed or position targets. This preserves exact endpoints and rejects
+adjacent out-of-range commands without a rounding tolerance.
+
+STS3215 idle calibration can be outside the ordinary command range. Initialization
+and idle commands reject non-finite values and values outside the single-turn
+hardware range of 0–4095 ticks before sending a target.
+
 For STS3215, `hold_position_on_enable: true` requests a measured-position
 hold on explicit enable. The driver supplies its operational limits and configured
 `move_speed` on each hold enable. The channel restores that speed under the bus

@@ -4,11 +4,11 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
 #include "absl/strings/str_cat.h"
+#include "robot/board/feetech_bus/feetech_bus_config.h"
 #include "robot/board/feetech_bus/feetech_protocol.h"
 #include "robot/comm/factory/comm_factory.h"
 #include "robot/comm/interfaces/caller_sized_message_transport.h"
@@ -232,58 +232,6 @@ class FeetechBusChannel : public BoardChannel {
   uint16_t staged_move_speed_ = 0;
 };
 
-absl::Status ValidateConfig(const robot::board::Board& config) {
-  if (config.protocol() != BOARD_PROTOCOL_UNSPECIFIED) {
-    return absl::InvalidArgumentError("FEETECH_BUS does not speak JoshuaWire.");
-  }
-  if (config.board_type() != robot::board::BoardType::FEETECH_BUS) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("Board '", config.name(), "' is not a FEETECH_BUS board."));
-  }
-  if (config.comm().comm_type() != robot::comm::CommType::SERIAL ||
-      !config.comm().has_serial_config()) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("FEETECH_BUS board '", config.name(), "' requires SERIAL comm config."));
-  }
-  if (config.comm().transport_type() != robot::comm::TransportType::MESSAGE) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("FEETECH_BUS board '", config.name(), "' requires MESSAGE transport."));
-  }
-  if (config.comm().serial_config().message_adapter() != robot::comm::CALLER_SIZED) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("FEETECH_BUS board '", config.name(), "' requires CALLER_SIZED messages."));
-  }
-  if (config.channels_size() == 0) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("FEETECH_BUS board '", config.name(), "' declares no channels."));
-  }
-  std::set<uint32_t> seen_servo_ids;
-  for (const auto& channel : config.channels()) {
-    if (channel.drive() != robot::board::DriveInterface::SERVO_BUS_UART) {
-      return absl::InvalidArgumentError(absl::StrCat("FEETECH_BUS board '",
-                                                     config.name(),
-                                                     "' channel ",
-                                                     channel.index(),
-                                                     " must use the SERVO_BUS_UART drive."));
-    }
-    if (!feetech::IsValidServoId(channel.servo_bus().servo_id())) {
-      return absl::InvalidArgumentError(absl::StrCat("FEETECH_BUS board '",
-                                                     config.name(),
-                                                     "' channel ",
-                                                     channel.index(),
-                                                     " requires servo_bus.servo_id in [1, 253]."));
-    }
-    if (!seen_servo_ids.insert(channel.servo_bus().servo_id()).second) {
-      return absl::InvalidArgumentError(absl::StrCat("FEETECH_BUS board '",
-                                                     config.name(),
-                                                     "' declares servo_id ",
-                                                     channel.servo_bus().servo_id(),
-                                                     " more than once."));
-    }
-  }
-  return absl::OkStatus();
-}
-
 // Verifies that the configured servo responds and exposes its model register.
 absl::StatusOr<bool> IdentifyServo(FeetechBusSharedState& state,
                                    const std::string& board_name,
@@ -327,7 +275,7 @@ absl::Status FeetechBusBoard::Init(const robot::board::Board& config) {
     return absl::FailedPreconditionError(
         absl::StrCat("FEETECH_BUS board '", config.name(), "' is already initialized."));
   }
-  ABSL_RETURN_IF_ERROR(ValidateConfig(config));
+  ABSL_RETURN_IF_ERROR(ValidateFeetechBusConfig(config));
 
   auto state = std::make_shared<FeetechBusSharedState>();
   ABSL_ASSIGN_OR_RETURN(auto comm, robot::comm::CommFactory::CreateComm(config.comm()));
@@ -337,13 +285,6 @@ absl::Status FeetechBusBoard::Init(const robot::board::Board& config) {
 
   std::map<uint32_t, std::shared_ptr<BoardChannel>> channels;
   for (const auto& channel_config : config.channels()) {
-    if (channels.count(channel_config.index()) > 0) {
-      return absl::InvalidArgumentError(absl::StrCat("Board '",
-                                                     config.name(),
-                                                     "' declares channel index ",
-                                                     channel_config.index(),
-                                                     " more than once."));
-    }
     const auto servo_id = static_cast<uint8_t>(channel_config.servo_bus().servo_id());
     ABSL_ASSIGN_OR_RETURN(bool acknowledge_writes, IdentifyServo(*state, config.name(), servo_id));
     channels[channel_config.index()] = std::make_shared<FeetechBusChannel>(

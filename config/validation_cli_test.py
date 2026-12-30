@@ -334,7 +334,8 @@ robot {
     name: "bus"
     board_type: FEETECH_BUS
     comm { comm_type: SERIAL transport_type: MESSAGE
-      serial_config { port: "/dev/joshua-nonexistent-bus" baudrate: 1000000 }}
+      serial_config { port: "/dev/joshua-nonexistent-bus" baudrate: 1000000
+                      message_adapter: CALLER_SIZED }}
     channels { index: 1 drive: SERVO_BUS_UART servo_bus { servo_id: 1 }}
   }
   perceptions {
@@ -357,6 +358,8 @@ robot {
                 (process.returncode, report["stage"], report["status_code"]),
                 (1, "integrity", "INVALID_ARGUMENT"),
             )
+
+            self.assertIn("multiple node_ids", report["message"])
 
     def test_usage_invalid_utf8_and_stderr_only_diagnostics(self):
         for args in [(), ("--config",), ("--config=a", "--config=b"), ("--other",)]:
@@ -461,7 +464,14 @@ robot {
                         "validator depends on perception implementation",
                     )
                 if label.startswith("//robot/action/") and "/proto:" not in label:
-                    self.fail("validator depends on action implementation")
+                    self.assertIn(
+                        label,
+                        {
+                            "//robot/action/motors:position_units",
+                            "//robot/action/motors:position_units.h",
+                        },
+                        "validator depends on action implementation",
+                    )
 
     def test_size_boundary_and_escaping(self):
         with tempfile.TemporaryDirectory() as temp:
