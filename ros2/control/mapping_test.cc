@@ -104,7 +104,10 @@ TEST_F(MappingTest, KeepsModelGeometryAndRejectsIncompatibleDescriptions) {
   auto mapped = MapJointControl(cfg, model);
   ASSERT_TRUE(mapped.ok());
   EXPECT_FALSE(MapJointControl(cfg, mapped->urdf).ok());
-  for (const std::string replacement : {"type='fixed'", "type='prismatic'"}) {
+  auto mimic = model;
+  mimic.insert(mimic.find("</joint>"), "<mimic joint='wrist'/>");
+  EXPECT_FALSE(MapJointControl(cfg, mimic).ok());
+  for (const std::string replacement : {"type='fixed'", "type='prismatic'", "type='continuous'"}) {
     auto wrong_type = model;
     const std::string type = "type=\"revolute\"";
     wrong_type.replace(wrong_type.find(type), type.size(), replacement);
@@ -207,6 +210,9 @@ TEST_F(MappingTest, SeparatesJoshuaAndVendorBusOwnershipWithoutOpeningPorts) {
   UseTwoBuses();
   EXPECT_FALSE(MapJointControl(cfg, model).ok());
   EXPECT_FALSE(MapJointControl(cfg, model, {{"arm_bus", "vendor/Example"}}).ok());
+  EXPECT_FALSE(
+      MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}, {"arm_bus", "vendor/Other"}})
+          .ok());
   EXPECT_FALSE(MapJointControl(cfg, model, {{"vendor_bus", "joshua_control/BoardSystem"}}).ok());
   EXPECT_FALSE(MapJointControl(cfg, model, {{"vendor_bus", "mock_components/GenericSystem"}}).ok());
   EXPECT_FALSE(MapJointControl(cfg, model, {{"vendor_bus", "bad</plugin>"}}).ok());
@@ -225,6 +231,35 @@ TEST_F(MappingTest, SeparatesJoshuaAndVendorBusOwnershipWithoutOpeningPorts) {
   cfg.mutable_robot()->mutable_boards(1)->mutable_comm()->mutable_serial_config()->set_port(
       "/offline/joshua");
   EXPECT_FALSE(MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}}).ok());
+}
+
+TEST_F(MappingTest, EmitsSharedVendorChannelsInPresetOrderWithIndependentServoIds) {
+  UseTwoBuses();
+  auto& robot = *cfg.mutable_robot();
+  auto& control = *robot.mutable_joint_control();
+  control.set_update_rate_hz(250);
+  auto& wrist = *control.mutable_joints(0);
+  wrist.set_board_name("vendor_bus");
+  wrist.set_channel(27);
+  wrist.mutable_sts3215_config()->clear_move_speed();
+  auto& channel = *robot.mutable_boards(1)->mutable_channels(1);
+  channel.set_index(27);
+  channel.mutable_servo_bus()->set_servo_id(7);
+  const auto map = [&] { return MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}}); };
+  const auto output = map();
+  ASSERT_TRUE(output.ok()) << output.status();
+  const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
+  ASSERT_EQ(systems.size(), 1u);
+  EXPECT_EQ(systems[0].name, "vendor_bus");
+  ASSERT_EQ(systems[0].joints.size(), 2u);
+  EXPECT_EQ(systems[0].joints[0].name, "wrist");
+  EXPECT_EQ(systems[0].joints[0].parameters.at("channel"), "27");
+  EXPECT_EQ(systems[0].joints[0].parameters.at("servo_id"), "7");
+  EXPECT_EQ(systems[0].joints[1].name, "elbow");
+  EXPECT_EQ(systems[0].joints[1].parameters.at("servo_id"), "11");
+  EXPECT_NE(output->controllers_yaml.find("update_rate: 250\n"), std::string::npos);
+  control.mutable_joints(1)->mutable_sts3215_config()->set_move_speed(10);
+  EXPECT_FALSE(map().ok());
 }
 
 }  // namespace

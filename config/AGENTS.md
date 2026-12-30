@@ -523,12 +523,22 @@ mapped bus, even through a serial alias. Several joints can share one board.
   physical bus exclusively to an external implementation. The backend must
   supply the matching implementation or reject the mapping.
 
-`ValidateConfig(config)` checks these bindings without opening devices.
-`ValidateAndResolveJointLimits(config, model)` runs the same checks and
-requires a revolute joint in the supplied `PhysicalLayout` for each binding.
-It returns the operational limits in radians by joint name only if they fit
-the model bounds. Geometry stays in the model. Each backend consumes the
-validated limits directly. Mapping does not schedule or start a node.
+`ValidateConfig(config)` and `ValidateAndResolveJointMapping(config, model)`
+share the same checks for the preset. The mapping API also checks the joint
+types and limits against the supplied `PhysicalLayout`. Geometry stays in
+the model. The result owns its data and can outlive both inputs. It includes
+the group's requested rate, one entry per referenced board keyed by name
+(type, connection and owner), and each resolved actuator and channel in
+command order. Each joint specifies its model type, command and state
+interfaces, and operational limits. `ValidateAndResolveJointLimits` remains
+available for consumers that only need the bounds by name.
+
+Keep device-specific capability checks and conversion to interface units in
+focused helpers in [validation.cc](validation.cc). Reuse the motor/drive
+compatibility check and the driver's unit scale. A registered driver alone
+does not qualify a motor for coordinated control. Unsupported combinations
+fail before a backend receives a mapping. Resolution opens no devices,
+creates no drivers and starts no nodes.
 
 ## Control policy
 

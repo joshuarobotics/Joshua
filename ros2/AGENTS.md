@@ -63,9 +63,11 @@ directories, for its dependencies. See the [build and smoke commands](../scripts
 [MapJointControl](control/mapping.h) combines a [validated joint group](../config/AGENTS.md#coordinated-joint-mapping)
 and a supplied URDF. Use a plain robot description without existing
 `ros2_control` blocks. Each controlled joint must be a non-mimic revolute
-joint with exactly one `<limit>` element specifying both bounds. Other joints follow normal URDF
-rules. The mapper passes controlled joint names, types and limits to the core
-validator and preserves the supplied geometry.
+joint with exactly one `<limit>` element specifying both bounds. Other joints
+follow normal URDF rules. The mapper imports controlled joint metadata into
+`PhysicalLayout` and passes it to `config::ValidateAndResolveJointMapping`.
+The renderer receives the resolved mapping, URDF document and explicit
+vendor plugin choices. Board and channel lookup stays in Joshua validation.
 
 Generate both artifacts from the [mock preset](control/testdata/arm.pbtxt)
 and [model](control/testdata/arm.urdf) from the repository root.
@@ -81,9 +83,11 @@ docker compose run --rm build-control-u24-x86 bazel run \
 ```
 
 `robot.urdf` adds one system per referenced board. Each joint carries its
-channel and exports position commands and state in radians. The mapper
-takes the command limits directly from `config::ValidateAndResolveJointLimits`.
-The output passes the Jazzy hardware
+channel and exports position commands and state in radians. The adapter
+translates the resolved interfaces to ROS names and emits the validated
+limits directly. The forward controller requires one common command
+interface. Keep vendor parameter checks and emission together in the
+vendor board and joint helpers. The output passes the Jazzy hardware
 description parser before generation succeeds.
 
 | Bus owner | Hardware declaration |

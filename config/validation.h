@@ -3,11 +3,15 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "config/proto/config.pb.h"
 #include "config/proto/physical_layout.pb.h"
+#include "robot/action/proto/action.pb.h"
+#include "robot/board/proto/board.pb.h"
+#include "robot/comm/proto/comm.pb.h"
 
 namespace config {
 
@@ -22,6 +26,37 @@ struct JointPositionLimits {
   double lower_rad;
   double upper_rad;
 };
+
+enum class JointInterface { kPositionRadians };
+enum class ControlBoardOwner { kJoshua, kVendor };
+
+struct JointCapabilities {
+  KinematicLink::JointType joint_type;
+  JointInterface command;
+  JointInterface state;
+  JointPositionLimits position_limits;
+};
+
+struct ResolvedControlBoard {
+  robot::board::BoardType type;
+  robot::comm::Comm comm;
+  ControlBoardOwner owner;
+};
+
+struct ResolvedControlJoint {
+  robot::action::Actuator actuator;
+  robot::board::Channel channel;
+  JointCapabilities capabilities;
+};
+
+struct ResolvedJointMapping {
+  uint32_t update_rate_hz = 0;
+  std::map<std::string, ResolvedControlBoard> boards;
+  std::vector<ResolvedControlJoint> joints;
+};
+
+absl::StatusOr<ResolvedJointMapping> ValidateAndResolveJointMapping(const Config& config,
+                                                                    const PhysicalLayout& model);
 
 using JointLimitsByName = std::map<std::string, JointPositionLimits>;
 

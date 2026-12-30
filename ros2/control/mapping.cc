@@ -13,7 +13,6 @@
 #include "config/validation.h"
 #include "hardware_interface/component_parser.hpp"
 #include "re2/re2.h"
-#include "robot/board/factory/board_resolver.h"
 #include "tinyxml2.h"
 #include "utils/status_macros.h"
 
@@ -38,7 +37,18 @@ absl::StatusOr<config::PhysicalLayout> ReadJoints(const XMLElement& robot,
     if (!controlled.count(name)) continue;
     auto* link = model.add_links();
     link->set_name(name);
-    if (!joint->Attribute("type", "revolute") || joint->FirstChildElement("mimic")) continue;
+    if (joint->FirstChildElement("mimic"))
+      return absl::InvalidArgumentError(absl::StrCat("Cannot command mimic joint ", name));
+    if (joint->Attribute("type", "fixed")) {
+      link->set_joint_type(config::KinematicLink::FIXED);
+      continue;
+    }
+    if (joint->Attribute("type", "revolute"))
+      link->set_joint_type(config::KinematicLink::REVOLUTE);
+    else if (joint->Attribute("type", "prismatic"))
+      link->set_joint_type(config::KinematicLink::PRISMATIC);
+    else
+      return absl::InvalidArgumentError(absl::StrCat("Unsupported URDF joint type for ", name));
     const auto* limit = joint->FirstChildElement("limit");
     double lower, upper;
     if (!limit || limit->NextSiblingElement("limit") || !limit->Attribute("lower") ||
@@ -46,31 +56,10 @@ absl::StatusOr<config::PhysicalLayout> ReadJoints(const XMLElement& robot,
         !absl::SimpleAtod(limit->Attribute("upper"), &upper))
       return absl::InvalidArgumentError(
           absl::StrCat("Expected one URDF limit with valid lower and upper bounds for ", name));
-    link->set_joint_type(config::KinematicLink::REVOLUTE);
     link->set_lower_limit(lower);
     link->set_upper_limit(upper);
   }
   return model;
-}
-
-absl::Status ValidateVendorParameters(const robot::board::Board& board,
-                                      const robot::board::Channel& channel,
-                                      const robot::action::Actuator& joint) {
-  const auto& serial = board.comm().serial_config();
-  if (RE2::PartialMatch(serial.port(), "^ | $|[[:cntrl:]]"))
-    return absl::InvalidArgumentError(
-        "Vendor board " + board.name() +
-        " port requires a path without surrounding spaces or control characters");
-  if (serial.post_open_settle_ms() || serial.has_io_policy())
-    return absl::InvalidArgumentError("Vendor board " + board.name() +
-                                      " does not support post_open_settle_ms or io_policy");
-  const auto& servo = joint.sts3215_config();
-  if (servo.hold_position_on_enable() || servo.move_speed() || servo.idle_position() ||
-      channel.servo_bus().move_time_ms())
-    return absl::InvalidArgumentError(
-        "Vendor joint " + joint.actuator_name() +
-        " does not support hold_position_on_enable, move_speed, idle_position or move_time_ms");
-  return absl::OkStatus();
 }
 
 XMLElement* Param(XMLElement* parent, const char* name) {
@@ -79,80 +68,112 @@ XMLElement* Param(XMLElement* parent, const char* name) {
   return param;
 }
 
-XMLElement* AddBoard(XMLElement* robot,
-                     const robot::board::Board& board,
-                     const std::map<std::string, std::string>& vendor_plugins) {
+absl::Status AddVendorBoardParameters(XMLElement* hardware,
+                                      const std::string& name,
+                                      const config::ResolvedControlBoard& board) {
+  if (board.type != robot::board::FEETECH_BUS)
+    return absl::InvalidArgumentError("Unsupported vendor board: " + name);
+  const auto& serial = board.comm.serial_config();
+  if (RE2::PartialMatch(serial.port(), "^ | $|[[:cntrl:]]"))
+    return absl::InvalidArgumentError(
+        "Vendor board " + name +
+        " port requires a path without surrounding spaces or control characters");
+  if (serial.post_open_settle_ms() || serial.has_io_policy())
+    return absl::InvalidArgumentError("Vendor board " + name +
+                                      " does not support post_open_settle_ms or io_policy");
+  Param(hardware, "port")->SetText(serial.port().c_str());
+  Param(hardware, "baudrate")->SetText(serial.baudrate());
+  return absl::OkStatus();
+}
+
+absl::Status AddVendorJointParameters(XMLElement* element,
+                                      const config::ResolvedControlJoint& joint) {
+  const auto& name = joint.actuator.actuator_name();
+  if (joint.actuator.motor_type() != robot::action::MOTOR_STS3215)
+    return absl::InvalidArgumentError("Unsupported vendor joint: " + name);
+  const auto& servo = joint.actuator.sts3215_config();
+  if (servo.hold_position_on_enable() || servo.move_speed() || servo.idle_position() ||
+      joint.channel.servo_bus().move_time_ms())
+    return absl::InvalidArgumentError(
+        "Vendor joint " + name +
+        " does not support hold_position_on_enable, move_speed, idle_position or move_time_ms");
+  Param(element, "servo_id")->SetText(joint.channel.servo_bus().servo_id());
+  return absl::OkStatus();
+}
+
+absl::StatusOr<const char*> InterfaceName(config::JointInterface interface) {
+  switch (interface) {
+    case config::JointInterface::kPositionRadians:
+      return "position";
+  }
+  return absl::InvalidArgumentError("Unsupported joint interface");
+}
+
+absl::StatusOr<XMLElement*> AddBoard(XMLElement* robot,
+                                     const std::string& name,
+                                     const config::ResolvedControlBoard& board,
+                                     const std::map<std::string, std::string>& vendor_plugins) {
   auto* system = robot->InsertNewChildElement("ros2_control");
-  system->SetAttribute("name", board.name().c_str());
+  system->SetAttribute("name", name.c_str());
   system->SetAttribute("type", "system");
   auto* hardware = system->InsertNewChildElement("hardware");
   auto* plugin = hardware->InsertNewChildElement("plugin");
-  const auto vendor = vendor_plugins.find(board.name());
-  if (vendor != vendor_plugins.end()) {
-    plugin->SetText(vendor->second.c_str());
-    const auto& serial = board.comm().serial_config();
-    Param(hardware, "port")->SetText(serial.port().c_str());
-    Param(hardware, "baudrate")->SetText(serial.baudrate());
-  } else if (board.board_type() == robot::board::MOCK) {
-    plugin->SetText(kMockPlugin);
-  } else {
-    plugin->SetText(kBoardPlugin);
-    Param(hardware, "board_name")->SetText(board.name().c_str());
-  }
-  return system;
-}
-
-}  // namespace
-
-absl::StatusOr<ControlDescription> MapJointControl(
-    const config::Config& config,
-    const std::string& urdf,
-    const std::map<std::string, std::string>& vendor_plugins) {
-  tinyxml2::XMLDocument document;
-  if (urdf.find('\0') != std::string::npos ||
-      document.Parse(urdf.data(), urdf.size()) != tinyxml2::XML_SUCCESS)
-    return absl::InvalidArgumentError("Malformed URDF");
-  auto* robot = document.FirstChildElement("robot");
-  if (!robot || robot != document.RootElement() || robot->NextSiblingElement() ||
-      robot->FirstChildElement("ros2_control"))
-    return absl::InvalidArgumentError(
-        "Expected one URDF robot without existing ros2_control blocks");
-  const auto& control = config.robot().joint_control();
-  ABSL_ASSIGN_OR_RETURN(auto model, ReadJoints(*robot, control));
-  ABSL_ASSIGN_OR_RETURN(auto limits, config::ValidateAndResolveJointLimits(config, model));
-  if (vendor_plugins.size() != static_cast<size_t>(control.vendor_boards_size()))
-    return absl::InvalidArgumentError("Provide exactly one plugin per vendor board");
-  for (const auto& name : control.vendor_boards()) {
+  if (board.owner == config::ControlBoardOwner::kVendor) {
     const auto vendor = vendor_plugins.find(name);
     if (vendor == vendor_plugins.end() ||
         !RE2::FullMatch(vendor->second, "[A-Za-z_][A-Za-z0-9_./:-]*") ||
         vendor->second == kBoardPlugin || vendor->second == kMockPlugin)
       return absl::InvalidArgumentError("Missing or invalid vendor plugin for " + name);
+    plugin->SetText(vendor->second.c_str());
+    ABSL_RETURN_IF_ERROR(AddVendorBoardParameters(hardware, name, board));
+  } else if (board.type == robot::board::MOCK) {
+    plugin->SetText(kMockPlugin);
+  } else {
+    plugin->SetText(kBoardPlugin);
+    Param(hardware, "board_name")->SetText(name.c_str());
+  }
+  return system;
+}
+
+absl::StatusOr<ControlDescription> RenderControlDescription(
+    tinyxml2::XMLDocument& document,
+    const config::ResolvedJointMapping& mapping,
+    const std::map<std::string, std::string>& vendor_plugins) {
+  for (const auto& [name, plugin] : vendor_plugins) {
+    const auto board = mapping.boards.find(name);
+    if (board == mapping.boards.end() || board->second.owner != config::ControlBoardOwner::kVendor)
+      return absl::InvalidArgumentError("Unexpected vendor plugin for " + name);
   }
 
+  const auto command_type = mapping.joints.front().capabilities.command;
+  ABSL_ASSIGN_OR_RETURN(auto command_name, InterfaceName(command_type));
   std::map<std::string, XMLElement*> systems;
   std::vector<std::string> names;
-  for (const auto& joint : control.joints()) {
-    ABSL_ASSIGN_OR_RETURN(
-        auto binding,
-        robot::board::ResolveChannelConfig(
-            config.robot().boards(), joint.actuator_name(), joint.board_name(), joint.channel()));
-    auto& system = systems[joint.board_name()];
-    if (!system) system = AddBoard(robot, *binding.board, vendor_plugins);
-    auto* element = system->InsertNewChildElement("joint");
-    element->SetAttribute("name", joint.actuator_name().c_str());
-    Param(element, "channel")->SetText(joint.channel());
-    if (vendor_plugins.count(joint.board_name())) {
-      ABSL_RETURN_IF_ERROR(ValidateVendorParameters(*binding.board, *binding.channel, joint));
-      Param(element, "servo_id")->SetText(binding.channel->servo_bus().servo_id());
+  for (const auto& joint : mapping.joints) {
+    const auto& board_name = joint.actuator.board_name();
+    const auto& board = mapping.boards.at(board_name);
+    const auto& name = joint.actuator.actuator_name();
+    if (joint.capabilities.command != command_type)
+      return absl::InvalidArgumentError(
+          "The forward controller requires a common command interface");
+    ABSL_ASSIGN_OR_RETURN(auto state_name, InterfaceName(joint.capabilities.state));
+    auto& system = systems[board_name];
+    if (!system) {
+      ABSL_ASSIGN_OR_RETURN(system,
+                            AddBoard(document.RootElement(), board_name, board, vendor_plugins));
     }
+    auto* element = system->InsertNewChildElement("joint");
+    element->SetAttribute("name", name.c_str());
+    Param(element, "channel")->SetText(joint.channel.index());
+    if (board.owner == config::ControlBoardOwner::kVendor)
+      ABSL_RETURN_IF_ERROR(AddVendorJointParameters(element, joint));
     auto* command = element->InsertNewChildElement("command_interface");
-    command->SetAttribute("name", "position");
-    const auto& range = limits.at(joint.actuator_name());
+    command->SetAttribute("name", command_name);
+    const auto& range = joint.capabilities.position_limits;
     Param(command, "min")->SetText(range.lower_rad);
     Param(command, "max")->SetText(range.upper_rad);
-    element->InsertNewChildElement("state_interface")->SetAttribute("name", "position");
-    names.push_back("'" + joint.actuator_name() + "'");
+    element->InsertNewChildElement("state_interface")->SetAttribute("name", state_name);
+    names.push_back("'" + name + "'");
   }
 
   tinyxml2::XMLPrinter printer;
@@ -168,7 +189,7 @@ absl::StatusOr<ControlDescription> MapJointControl(
       "controller_manager:\n"
       "  ros__parameters:\n"
       "    update_rate: ",
-      control.update_rate_hz(),
+      mapping.update_rate_hz,
       "\n"
       "    joint_state_broadcaster:\n"
       "      type: joint_state_broadcaster/JointStateBroadcaster\n"
@@ -176,11 +197,32 @@ absl::StatusOr<ControlDescription> MapJointControl(
       "      type: forward_command_controller/ForwardCommandController\n"
       "position_controller:\n"
       "  ros__parameters:\n"
-      "    interface_name: position\n"
-      "    joints: [",
+      "    interface_name: ",
+      command_name,
+      "\n    joints: [",
       absl::StrJoin(names, ", "),
       "]\n");
   return output;
+}
+
+}  // namespace
+
+absl::StatusOr<ControlDescription> MapJointControl(
+    const config::Config& config,
+    const std::string& urdf,
+    const std::map<std::string, std::string>& vendor_plugins) {
+  tinyxml2::XMLDocument document;
+  if (urdf.find('\0') != std::string::npos ||
+      document.Parse(urdf.data(), urdf.size()) != tinyxml2::XML_SUCCESS)
+    return absl::InvalidArgumentError("Malformed URDF");
+  const auto* robot = document.FirstChildElement("robot");
+  if (!robot || robot != document.RootElement() || robot->NextSiblingElement() ||
+      robot->FirstChildElement("ros2_control"))
+    return absl::InvalidArgumentError(
+        "Expected one URDF robot without existing ros2_control blocks");
+  ABSL_ASSIGN_OR_RETURN(auto model, ReadJoints(*robot, config.robot().joint_control()));
+  ABSL_ASSIGN_OR_RETURN(auto mapping, config::ValidateAndResolveJointMapping(config, model));
+  return RenderControlDescription(document, mapping, vendor_plugins);
 }
 
 }  // namespace ros2_control_adapter

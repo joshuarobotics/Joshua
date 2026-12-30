@@ -74,7 +74,70 @@ TEST(ValidationTest, JointControlIsOptInAndRequiresAValidRateAndBindings) {
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   cfg.mutable_robot()->clear_joint_control();
   EXPECT_TRUE(ValidateConfig(cfg).ok());
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, PhysicalLayout{}).ok());
   EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, PhysicalLayout{}).ok());
+}
+
+TEST(ValidationTest, ResolvesOwnedBindingsInCommandOrderAcrossSharedAndVendorBoards) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto& bus = *robot.mutable_boards(0);
+  auto* channel = bus.add_channels();
+  *channel = bus.channels(0);
+  channel->set_index(23);
+  channel->mutable_servo_bus()->set_servo_id(9);
+  auto& vendor = *robot.add_boards();
+  vendor = bus;
+  vendor.set_name("external");
+  vendor.mutable_comm()->mutable_serial_config()->set_port("/offline/vendor");
+  auto& control = *robot.mutable_joint_control();
+  control.set_update_rate_hz(250);
+  control.add_vendor_boards("external");
+  auto* wrist = control.add_joints();
+  *wrist = control.joints(0);
+  wrist->set_actuator_name("wrist");
+  wrist->set_board_name("external");
+  wrist->set_channel(23);
+  wrist->set_operational_lower_limit(512);
+  auto* shoulder = control.add_joints();
+  *shoulder = control.joints(0);
+  shoulder->set_actuator_name("shoulder");
+  shoulder->set_channel(23);
+  PhysicalLayout model;
+  for (const auto* name : {"shoulder", "wrist", "elbow"}) {
+    auto* link = model.add_links();
+    link->set_name(name);
+    link->set_joint_type(KinematicLink::REVOLUTE);
+    link->set_upper_limit(4);
+  }
+
+  const auto mapping = ValidateAndResolveJointMapping(cfg, model);
+  ASSERT_TRUE(mapping.ok()) << mapping.status();
+  cfg.Clear();
+  model.Clear();
+  EXPECT_EQ(mapping->update_rate_hz, 250u);
+  ASSERT_EQ(mapping->boards.size(), 2u);
+  EXPECT_EQ(mapping->boards.at("bus").owner, ControlBoardOwner::kJoshua);
+  const auto& external = mapping->boards.at("external");
+  EXPECT_EQ(external.owner, ControlBoardOwner::kVendor);
+  EXPECT_EQ(external.type, robot::board::FEETECH_BUS);
+  EXPECT_EQ(external.comm.serial_config().port(), "/offline/vendor");
+  ASSERT_EQ(mapping->joints.size(), 3u);
+  EXPECT_EQ(mapping->joints[0].actuator.actuator_name(), "elbow");
+  EXPECT_EQ(mapping->joints[0].channel.index(), 1u);
+  const auto& resolved = mapping->joints[1];
+  EXPECT_EQ(resolved.actuator.actuator_name(), "wrist");
+  EXPECT_EQ(resolved.actuator.board_name(), "external");
+  EXPECT_EQ(resolved.channel.index(), 23u);
+  EXPECT_EQ(resolved.channel.servo_bus().servo_id(), 9u);
+  EXPECT_EQ(resolved.capabilities.joint_type, KinematicLink::REVOLUTE);
+  EXPECT_EQ(resolved.capabilities.command, JointInterface::kPositionRadians);
+  EXPECT_EQ(resolved.capabilities.state, JointInterface::kPositionRadians);
+  EXPECT_DOUBLE_EQ(resolved.capabilities.position_limits.lower_rad, 0.7853981633974483);
+  EXPECT_DOUBLE_EQ(resolved.capabilities.position_limits.upper_rad, 3.141592653589793);
+  EXPECT_EQ(mapping->joints[2].actuator.actuator_name(), "shoulder");
+  EXPECT_EQ(mapping->joints[2].actuator.board_name(), "bus");
+  EXPECT_EQ(mapping->joints[2].channel.index(), 23u);
 }
 
 TEST(ValidationTest, JointControlValidatesModelNamesTypesAndRadianLimitsWithoutMutation) {
@@ -96,6 +159,10 @@ TEST(ValidationTest, JointControlValidatesModelNamesTypesAndRadianLimitsWithoutM
   ASSERT_EQ(limits->count("elbow"), 1u);
   EXPECT_DOUBLE_EQ(limits->at("elbow").lower_rad, 0.0);
   EXPECT_DOUBLE_EQ(limits->at("elbow").upper_rad, 3.141592653589793);
+  const auto mapping = ValidateAndResolveJointMapping(cfg, model);
+  ASSERT_TRUE(mapping.ok()) << mapping.status();
+  EXPECT_EQ(mapping->joints.at(0).capabilities.position_limits.upper_rad,
+            limits->at("elbow").upper_rad);
   for (auto type : {KinematicLink::FIXED, KinematicLink::PRISMATIC, KinematicLink::JOINT_INVALID}) {
     link.set_joint_type(type);
     EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
@@ -188,7 +255,10 @@ TEST(ValidationTest, JointControlChecksSupportedPositionBindings) {
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   joint.set_motor_type(robot::action::MOTOR_STEPPER_NEMA17);
   joint.mutable_stepper_config();
-  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  const auto unsupported = ValidateConfig(cfg);
+  EXPECT_EQ(unsupported.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_NE(unsupported.message().find("Unsupported joint control motor"), std::string::npos);
+  EXPECT_EQ(ValidateAndResolveJointMapping(cfg, PhysicalLayout{}).status(), unsupported);
 }
 
 TEST(ValidationTest, JointControlAllowsOneOwnerForMultipleDistinctChannels) {
