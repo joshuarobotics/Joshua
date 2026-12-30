@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from ros2.utils.ros_python_paths import setup_import_paths
+from utils.cycle_timing import cycle_report
 
 setup_import_paths()
 
@@ -18,11 +19,15 @@ import rclpy  # noqa: E402
 from controller_manager_msgs.srv import (  # noqa: E402
     ConfigureController,
     ListControllers,
+    ListHardwareInterfaces,
     LoadController,
     SwitchController,
 )
+from diagnostic_msgs.msg import DiagnosticArray  # noqa: E402
+from pal_statistics_msgs.msg import Statistics  # noqa: E402
 from rcl_interfaces.srv import SetParameters  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
+from rclpy.qos import qos_profile_sensor_data  # noqa: E402
 from sensor_msgs.msg import JointState  # noqa: E402
 from std_msgs.msg import Float64MultiArray  # noqa: E402
 
@@ -206,6 +211,127 @@ class ControlLaunchTest(unittest.TestCase):
                 strictness=SwitchController.Request.STRICT,
             ).ok
         )
+
+    def test_mock_cycle_timing(self):
+        states = self.observe_states()
+        diagnostics = {}
+        samples = {}
+
+        def diagnostic(msg):
+            for status in msg.status:
+                if status.name.startswith("controller_manager:"):
+                    diagnostics.update({kv.key: kv.value for kv in status.values})
+
+        def measure(msg):
+            if not states or abs(states[-1]["wrist"] - 0.5) > 1e-6:
+                return
+            data = {s.name: s.value for s in msg.statistics}
+            board = "joshua_board_1."
+            cycle = data.get(board + "cycles", 0)
+            if cycle > 1 and len(samples) < 200:
+                samples[int(cycle)] = (
+                    data[board + "interval_us"],
+                    data[board + "duration_us"],
+                )
+
+        self.node.create_subscription(DiagnosticArray, "/diagnostics", diagnostic, 10)
+        self.node.create_subscription(
+            Statistics,
+            "/controller_manager/introspection_data/full",
+            measure,
+            qos_profile_sensor_data,
+        )
+        commands = self.node.create_publisher(
+            Float64MultiArray, "/position_controller/commands", 1
+        )
+        self.start()
+        self.wait_for("Node startup checks completed")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if not states or abs(states[-1]["wrist"] - 0.5) > 1e-6:
+                commands.publish(Float64MultiArray(data=[0.5, 1.25]))
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+            if len(samples) == 200 and "update_rate" in diagnostics:
+                break
+        self.assertEqual(len(samples), 200, self.log.read_text())
+        period_us = 1e6 / float(diagnostics["update_rate"])
+        report = cycle_report(period_us, list(samples.values()))
+        report.update(
+            workload="arm.pbtxt, one mock board, two held position commands",
+            clock="steady_clock",
+            missing_samples=max(samples) - min(samples) + 1 - len(samples),
+            manager={
+                key: diagnostics[key]
+                for key in (
+                    "periodicity.average",
+                    "joshua_board_1.read_cycle.execution_time",
+                    "joint_state_broadcaster.execution_time",
+                    "position_controller.execution_time",
+                    "joshua_board_1.write_cycle.execution_time",
+                )
+            },
+        )
+        print("CTRL-05 " + json.dumps(report, sort_keys=True), flush=True)
+        self.assertGreater(report["duration_us"]["max"], 0)
+
+    def test_controller_error_releases_claims_and_requires_explicit_restart(self):
+        states = self.observe_states()
+        commands = self.node.create_publisher(
+            Float64MultiArray, "/position_controller/commands", 1
+        )
+        self.start()
+        self.wait_for("Node startup checks completed")
+
+        def drive(wrist):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                commands.publish(Float64MultiArray(data=[wrist, 1.25]))
+                rclpy.spin_once(self.node, timeout_sec=0.05)
+                if states and abs(states[-1]["wrist"] - wrist) < 1e-6:
+                    return
+            self.fail(self.log.read_text())
+
+        drive(0.5)
+        commands.publish(Float64MultiArray(data=[0.1]))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            loaded = self.call(ListControllers, "list_controllers").controller
+            controller = next(c for c in loaded if c.name == "position_controller")
+            if controller.state == "inactive":
+                break
+            time.sleep(0.05)
+        else:
+            self.fail(self.log.read_text())
+
+        def check_claims(expected):
+            interfaces = self.call(
+                ListHardwareInterfaces, "list_hardware_interfaces"
+            ).command_interfaces
+            self.assertEqual(
+                {i.name: i.is_claimed for i in interfaces},
+                {"wrist/position": expected, "elbow/position": expected},
+            )
+
+        check_claims(False)
+        states.clear()
+        deadline = time.monotonic() + 3
+        while len(states) < 20 and time.monotonic() < deadline:
+            commands.publish(Float64MultiArray(data=[0.3, 1.2]))
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        self.assertGreaterEqual(len(states), 20, self.log.read_text())
+        for state in states:
+            self.assertAlmostEqual(state["wrist"], 0.5)
+        self.assertTrue(
+            self.call(
+                SwitchController,
+                "switch_controller",
+                activate_controllers=["position_controller"],
+                strictness=SwitchController.Request.STRICT,
+            ).ok,
+            self.log.read_text(),
+        )
+        check_claims(True)
+        drive(0.7)
 
     def test_manager_exit_fails_the_graph(self):
         self.start()

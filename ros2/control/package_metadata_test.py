@@ -17,6 +17,7 @@ REQUIRED = {
     "ros-jazzy-forward-command-controller (>= 4)",
     "ros-jazzy-forward-command-controller (<< 5)",
     "ros-jazzy-controller-manager-msgs",
+    "ros-jazzy-pal-statistics",
     "ros-jazzy-rclpy",
     "ros-jazzy-sensor-msgs",
     "ros-jazzy-std-msgs",

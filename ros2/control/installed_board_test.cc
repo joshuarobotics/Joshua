@@ -2,6 +2,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "gtest/gtest.h"
 #include "hardware_interface/resource_manager.hpp"
@@ -19,14 +20,25 @@ TEST(InstalledBoardTest, ResourceManagerRunsThePackagedJoshuaMock) {
   ASSERT_EQ(manager.command_interface_keys().size(), 2u);
   ASSERT_EQ(manager.state_interface_keys().size(), 2u);
 
+  const std::vector<std::string> claims{"wrist/position", "elbow/position"};
   auto wrist = manager.claim_command_interface("wrist/position");
   auto elbow = manager.claim_command_interface("elbow/position");
   auto position = manager.claim_state_interface("elbow/position");
-  ASSERT_TRUE(wrist.set_value(0.5));
-  ASSERT_TRUE(elbow.set_value(1.25));
+  ASSERT_TRUE(manager.prepare_command_mode_switch(claims, {}));
+  ASSERT_TRUE(manager.perform_command_mode_switch(claims, {}));
   const rclcpp::Time time(0);
   const rclcpp::Duration period(0, 10000000);
+  ASSERT_EQ(manager.read(time, period).result, hardware_interface::return_type::OK);
+  ASSERT_TRUE(wrist.set_value(0.5));
+  ASSERT_TRUE(elbow.set_value(1.25));
   ASSERT_EQ(manager.write(time, period).result, hardware_interface::return_type::OK);
   ASSERT_EQ(manager.read(time, period).result, hardware_interface::return_type::OK);
   EXPECT_NEAR(position.get_optional().value(), 1.25, 1e-6);
+
+  ASSERT_TRUE(wrist.set_value(0.25));
+  const auto fault = manager.write(time, period);
+  EXPECT_EQ(fault.result, hardware_interface::return_type::ERROR);
+  EXPECT_EQ(fault.failed_hardware_names, std::vector<std::string>{"joshua_board_1"});
+  EXPECT_FALSE(manager.command_interface_is_available("wrist/position"));
+  EXPECT_FALSE(manager.command_interface_is_available("elbow/position"));
 }

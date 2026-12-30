@@ -65,6 +65,7 @@ pkg_deb(
         "ros-jazzy-forward-command-controller (>= 4)",
         "ros-jazzy-forward-command-controller (<< 5)",
         "ros-jazzy-controller-manager-msgs",
+        "ros-jazzy-pal-statistics",
         "ros-jazzy-rclpy",
         "ros-jazzy-sensor-msgs",
         "ros-jazzy-std-msgs",
@@ -101,7 +102,10 @@ py_test(
         ":ros2_control_pkg",
         "//launcher:joshua_main",
     ],
-    deps = ["//ros2/utils:ros_python_paths_py"],
+    deps = [
+        "//ros2/utils:ros_python_paths_py",
+        "//utils:cycle_timing",
+    ],
 )
 
 py_test(
@@ -183,11 +187,9 @@ cc_library(
         ":mapping",
         "//config:config_utils",
         "//config:validation",
-        "//robot/action/factory:action_factory",
-        "//robot/action/interfaces:actuator_interface",
-        "//robot/board/factory:board_factory",
+        "//config/proto:config_cc_proto",
+        "//robot/action:position_group",
         "//robot/board/factory:board_resolver",
-        "//robot/board/interfaces:board_interfaces",
         "//utils:status_macros",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",

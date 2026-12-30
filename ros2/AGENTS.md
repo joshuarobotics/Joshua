@@ -139,32 +139,61 @@ its preset at initialization and checks the board owner, ordered joints,
 channels, limits and position interfaces against the description before I/O.
 Only synchronous, Joshua-owned boards are supported.
 
-Configure opens one [exclusive board session](../robot/board/AGENTS.md#selection-and-channel-contract)
-and uses [ActionFactory](../robot/action/AGENTS.md#architecture-contract) to
-create motors on its channels. Activation on a physical board always requires
-measured-position enable, independent of the legacy torque-enable option.
-STS3215 requires `move_speed` in 1–32767. Readback publishes a complete board
-sample in radians. The mock initializes from the generated state values.
+Configure opens a [Joshua position group](../robot/action/AGENTS.md#coordinated-position-control)
+and publishes a complete board sample in radians. The mock initializes from
+the generated state values. Hardware activation permits feedback. Only a
+command mode switch covering all position interfaces on the active board
+arms the group. The standard Controller Manager performs this switch.
+Direct Resource Manager clients must prepare and perform the switch as
+well as claiming the handles. A physical STS3215 uses measured hold with
+`move_speed` in 1–32767 regardless of the legacy torque-enable option.
 
-Supply one fresh position per joint on the board for each command batch.
-Activation, deactivation and a switch of any interface on the board clear
-the entire pending batch.
-A write consumes the batch once. All unset (NaN) values send no new target.
-A partial batch or driver rejection faults the system before any target
-writes. A bus failure can still interrupt a batch after earlier writes.
-Faults inhibit further commands. The channel rolls back its own failed
-activation. The adapter disables successfully activated joints in reverse
-order. A failed physical position read, a failed hold exchange or an
-unconfirmed disable blocks reuse of that instance, even if cleanup releases
-the bus. Follow the [board recovery procedure](../robot/board/AGENTS.md#feetech-write-recovery)
-and restart the runtime. Identification failures before the first feedback
-read allow an explicit configure retry.
-Cleanup releases motors before the board
-without issuing idle targets or shutting down unrelated boards.
+A switch on any of the board's joints clears the entire pending batch.
+Losing a claim disarms the group, including on controller update failure.
+Check actual ownership with `list_hardware_interfaces`. After a controller
+error, `list_controllers` can still list old claims. To resume, explicitly
+start the controller and supply a fresh batch. All unset (NaN) values
+send no new target. A partial batch, stale read or driver rejection
+returns a hardware error. The group owns the deadline, stop attempts
+and fault latch. The adapter reports the affected board, clears pending
+commands and releases the session on lifecycle error. Follow the
+[group recovery rules](../robot/action/AGENTS.md#coordinated-position-control).
+A hardware restart requires a new controller switch.
 
-Run `./scripts/ros2_control_package_test.sh` for the parser, fake bus and
-packaged Resource Manager tests. These synchronous calls provide no
-deadline, watchdog or physical stop guarantee.
+Run `./scripts/ros2_control_package_test.sh` for the parser, fake bus,
+packaged Resource Manager and Controller Manager tests. These exercise
+software decisions. No synchronous call guarantees a physical stop.
+
+## Mock timing report
+
+Run the packaged two-joint mock with a held position command and print
+the `CTRL-05` JSON report from the launch test:
+
+```bash
+docker compose run --rm build-control-u24-x86 bazel test \
+  --config=u24 --config=x86-base \
+  --@rules_python//python/config_settings:python_version=3.12 \
+  --jobs=2 --local_test_jobs=1 --nocache_test_results --test_output=all \
+  //ros2/control:launch_test
+```
+
+[The test](control/launch_test.py) records 200 distinct cycles after mock
+feedback reflects the target. Controller Manager supplies the rate and
+phase summaries on `/diagnostics`. Those summaries have their own sampling
+window. On mock boards, three scalars on the existing
+`/controller_manager/introspection_data/full` stream supply cycle count,
+read start interval and read entry to write completion duration. They use
+`std::chrono::steady_clock` for local profiling across clock jumps and
+pauses. Duration includes controller updates between the callbacks and
+excludes the manager's surrounding work. Missing telemetry is reported
+separately. No samples are buffered or sorted by the plugin.
+
+[The shared calculation](../utils/cycle_timing.py) reports microseconds,
+nearest-rank p99, maximum and mean. Absolute start jitter is the absolute
+difference between the measured read start interval and the nominal
+period. A cycle taking at least one period misses its deadline. Skipped
+periods count additional whole periods between starts. No performance
+threshold or device timing guarantee follows from this mock run.
 
 ## Launch coordinated joint control
 
@@ -204,11 +233,12 @@ activates the forward command controller before notifying NodeManager.
 Send `std_msgs/msg/Float64MultiArray` positions in radians to
 `/position_controller/commands` in preset order. The mock order is wrist,
 then elbow. Keep one joint state broadcaster in the domain.
-The forward controller can repeat a target while active.
-This startup check provides no command timeout.
+The forward controller can repeat a target while active, including after
+it drops a non-finite input. Its unstamped input provides no publisher timeout. The group checks feedback age at
+the board boundary and cannot infer publisher freshness from target values.
 
-The mock is the tested configuration. A physical preset can enable torque
-during hardware activation, before the first broadcast. Follow the
+The mock is the tested configuration. Starting the position controller
+can enable torque on a physical board. Follow the
 [hardware rules](../AGENTS.md#hardware-safety--read-this-first). The offline
 vendor test double has no runtime binding here.
 

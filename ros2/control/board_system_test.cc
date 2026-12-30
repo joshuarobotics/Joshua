@@ -1,6 +1,7 @@
 #include "ros2/control/board_system.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -8,6 +9,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "config/config_utils.h"
@@ -99,6 +101,9 @@ class BoardSystemTest : public testing::Test {
     wire->Identify(12);
     Positions();
     ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
+    const auto before = wire->written_.size();
+    ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+    EXPECT_EQ(wire->written_.size(), before);
     EXPECT_EQ(opens, 1);
   }
 
@@ -112,8 +117,10 @@ class BoardSystemTest : public testing::Test {
     wire->Hold(12, 1024, 100);
     wire->Hold(11, 768, 100, elbow_return_level);
     Positions();
-    ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+    ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
   }
+
+  const std::vector<std::string> claims{"wrist/position", "elbow/position"};
 
   void Command(double wrist, double elbow) {
     ASSERT_TRUE(commands[0]->set_value(wrist));
@@ -141,6 +148,7 @@ TEST_F(BoardSystemTest, JoshuaMockRoundTripsOrderedSiPositionsAcrossLifecycle) {
   EXPECT_DOUBLE_EQ(states[1]->get_optional().value(), kSts3215Ticks.ToRadians(512));
   Command(0.5, 1.25);
   ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
   ASSERT_EQ(system.write(time, period), return_type::OK);
   ASSERT_EQ(system.read(time, period), return_type::OK);
   EXPECT_DOUBLE_EQ(states[0]->get_optional().value(), 0);
@@ -160,6 +168,49 @@ TEST_F(BoardSystemTest, JoshuaMockRoundTripsOrderedSiPositionsAcrossLifecycle) {
   EXPECT_EQ(system.write(time, period), return_type::ERROR);
   EXPECT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
   EXPECT_EQ(opens, 0);
+}
+
+TEST_F(BoardSystemTest, FrozenRosTimeDoesNotExtendThePhysicalCommandDeadline) {
+  ASSERT_NO_FATAL_FAILURE(ActivateFeetech());
+  const rclcpp::Time frozen(0, 0, RCL_ROS_TIME);
+  Positions();
+  ASSERT_EQ(system.read(frozen, period), return_type::OK);
+  const auto before = wire->written_.size();
+  Command(0.5, 1.25);
+  wire->Reply(11);
+  wire->Reply(12);
+  std::this_thread::sleep_for(std::chrono::milliseconds(11));
+  EXPECT_EQ(system.write(frozen, period), return_type::ERROR);
+  ASSERT_EQ(wire->written_.size(), before + 2);
+  EXPECT_EQ(wire->written_[before], ft::BuildWritePacket(11, ft::kRegTorqueEnable, {0}));
+  EXPECT_EQ(wire->written_.back(), ft::BuildWritePacket(12, ft::kRegTorqueEnable, {0}));
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_error(state), CallbackReturn::SUCCESS);
+}
+
+TEST_F(BoardSystemTest, FaultRecoveryRequiresReconfigurationActivationAndNewClaims) {
+  ASSERT_NO_FATAL_FAILURE(Initialize());
+  ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+  Command(0.5, 1.6);
+  EXPECT_EQ(system.write(time, period), return_type::ERROR);
+  EXPECT_EQ(system.on_deactivate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_error(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+  Command(0.5, 1.25);
+  EXPECT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+  EXPECT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  EXPECT_DOUBLE_EQ(states[0]->get_optional().value(), 0);
+  Command(0.5, 1.25);
+  EXPECT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  EXPECT_NEAR(states[1]->get_optional().value(), 1.25, 1e-6);
 }
 
 TEST_F(BoardSystemTest, RejectsUntrustedAndMismatchedBindingsBeforeIo) {
@@ -205,11 +256,6 @@ TEST_F(BoardSystemTest, OneFeetechSessionHoldsThenConsumesEachFreshCommandOnce) 
   EXPECT_DOUBLE_EQ(states[0]->get_optional().value(), kSts3215Ticks.ToRadians(1024));
   EXPECT_DOUBLE_EQ(states[1]->get_optional().value(), kSts3215Ticks.ToRadians(768));
   const auto start = wire->written_.size();
-  Command(0.7, 1.1);
-  EXPECT_EQ(system.perform_command_mode_switch({}, {"wrist/position", "elbow/position"}),
-            return_type::OK);
-  EXPECT_EQ(system.write(time, period), return_type::OK);
-  EXPECT_EQ(wire->written_.size(), start);
   Command(kSts3215Ticks.ToRadians(256), kSts3215Ticks.ToRadians(1024));
   wire->Reply(12);
   wire->Reply(11);
@@ -265,24 +311,51 @@ TEST_F(BoardSystemTest, FailureIdentifyingSecondServoReleasesBusForExplicitRetry
   EXPECT_EQ(opens, 2);
 }
 
-TEST_F(BoardSystemTest, PartialSwitchDiscardsTheWholePendingBoardCommand) {
+TEST_F(BoardSystemTest, IncompleteOwnershipCannotEnableTorqueOrReplayTargets) {
+  ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
+  const auto before = wire->written_.size();
+  ASSERT_EQ(system.perform_command_mode_switch({"wrist/position"}, {}), return_type::OK);
+  Command(0.2, 1.3);
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  EXPECT_EQ(wire->written_.size(), before);
+  ASSERT_EQ(system.on_deactivate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.perform_command_mode_switch({"elbow/position"}, {}), return_type::OK);
+  EXPECT_EQ(system.write(time, period), return_type::OK);
+  EXPECT_EQ(wire->written_.size(), before);
+}
+
+TEST_F(BoardSystemTest, LostClaimDisablesTheBoardUntilReclaimedWithFreshFeedback) {
   ASSERT_NO_FATAL_FAILURE(ActivateFeetech());
   const auto before = wire->written_.size();
   Command(0.7, 1.1);
   ASSERT_EQ(system.perform_command_mode_switch({}, {"other/position"}), return_type::OK);
   EXPECT_DOUBLE_EQ(commands[1]->get_optional().value(), 1.1);
-  ASSERT_EQ(system.perform_command_mode_switch({}, {"wrist/position"}), return_type::OK);
-  EXPECT_EQ(system.write(time, period), return_type::OK);
-  EXPECT_EQ(wire->written_.size(), before);
-  Command(0.5, 1.2);
-  ASSERT_EQ(system.perform_command_mode_switch({"wrist/position"}, {}), return_type::OK);
-  ASSERT_TRUE(commands[0]->set_value(0.3));
-  EXPECT_TRUE(std::isnan(commands[1]->get_optional().value()));
   wire->Reply(11);
   wire->Reply(12);
-  EXPECT_EQ(system.write(time, period), return_type::ERROR);
+  ASSERT_EQ(system.perform_command_mode_switch({}, {"wrist/position"}), return_type::OK);
   ASSERT_EQ(wire->written_.size(), before + 2);
   EXPECT_EQ(wire->written_[before], ft::BuildWritePacket(11, ft::kRegTorqueEnable, {0}));
+  EXPECT_EQ(wire->written_.back(), ft::BuildWritePacket(12, ft::kRegTorqueEnable, {0}));
+  Command(0.5, 1.2);
+  EXPECT_EQ(system.write(time, period), return_type::OK);
+  EXPECT_EQ(wire->written_.size(), before + 2);
+  wire->Hold(12, 1024, 100);
+  wire->Hold(11, 768, 100);
+  Positions();
+  ASSERT_EQ(system.perform_command_mode_switch({"wrist/position"}, {}), return_type::OK);
+  EXPECT_TRUE(std::isnan(commands[1]->get_optional().value()));
+  const auto armed = wire->written_.size();
+  EXPECT_EQ(system.write(time, period), return_type::OK);
+  EXPECT_EQ(wire->written_.size(), armed);
+  Command(0.6, 1.2);
+  wire->Reply(12);
+  wire->Reply(11);
+  EXPECT_EQ(system.write(time, period), return_type::OK);
+  EXPECT_EQ(wire->written_.size(), armed + 2);
+  wire->Reply(11);
+  wire->Reply(12);
 }
 
 TEST_F(BoardSystemTest, WrongModelOnlyDisablesPreviouslyActivatedJoints) {
@@ -292,7 +365,7 @@ TEST_F(BoardSystemTest, WrongModelOnlyDisablesPreviouslyActivatedJoints) {
   wire->Reply(11, {0});
   wire->Reply(11, {0, 0, 255, 15});
   wire->Reply(12);
-  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
   const auto& packets = wire->written_;
   EXPECT_EQ(
       std::count(
@@ -311,7 +384,7 @@ TEST_F(BoardSystemTest, FailedHoldRollsBackEachJointOnceInReverseOrder) {
   wire->Reply(11, {0, 3, 0, 0});
   wire->Reply(11);
   wire->Reply(12);
-  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
   const auto& packets = wire->written_;
   const auto size = packets.size();
   ASSERT_GE(size, 2u);
@@ -328,7 +401,7 @@ TEST_F(BoardSystemTest, FailedHoldRollsBackEachJointOnceInReverseOrder) {
 TEST_F(BoardSystemTest, FailedFirstHoldReadBlocksReuseEvenBeforeAnyGoalWrite) {
   ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
   wire->QueueResponse({});
-  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
   EXPECT_EQ(system.on_error(state), CallbackReturn::ERROR);
   EXPECT_EQ(system.on_configure(state), CallbackReturn::ERROR);
   EXPECT_EQ(opens, 1);
@@ -338,7 +411,7 @@ TEST_F(BoardSystemTest, FailedFirstHoldWithUnconfirmedRollbackBlocksReuse) {
   ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
   wire->HoldPreflight(12, 1024);
   wire->QueueResponse({});
-  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
   EXPECT_EQ(wire->write_calls_, 1);
   EXPECT_EQ(wire->written_.back(), ft::BuildWritePacket(12, ft::kRegTorqueEnable, {0}));
   EXPECT_EQ(system.on_error(state), CallbackReturn::ERROR);
