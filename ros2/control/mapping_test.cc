@@ -10,6 +10,7 @@
 #include "gtest/gtest.h"
 #include "hardware_interface/component_parser.hpp"
 #include "rclcpp/parameter_map.hpp"
+#include "rmw/validate_node_name.h"
 
 namespace ros2_control_adapter {
 namespace {
@@ -177,6 +178,30 @@ TEST_F(MappingTest, HardwareNodeNamesAreValidAndDistinctWithoutChangingBoardIden
   EXPECT_EQ(systems[1].hardware_plugin_name, "vendor/Example");
   for (const auto& system : systems)
     EXPECT_TRUE(system.joints.at(0).state_interfaces.at(0).initial_value.empty());
+}
+
+TEST_F(MappingTest, LongBoardNamesLeaveRoomForUniqueHardwareNodeSuffixes) {
+  UseTwoBuses();
+  auto& robot = *cfg.mutable_robot();
+  auto& control = *robot.mutable_joint_control();
+  const std::string first(RMW_NODE_NAME_MAX_NAME_LENGTH + 1, 'a');
+  const std::string second(RMW_NODE_NAME_MAX_NAME_LENGTH, 'A');
+  robot.mutable_boards(0)->set_name(first);
+  control.mutable_joints(0)->set_board_name(first);
+  robot.mutable_boards(1)->set_name(second);
+  control.mutable_joints(1)->set_board_name(second);
+  control.set_vendor_boards(0, second);
+  const auto output = MapJointControl(cfg, model, {{second, "vendor/Example"}});
+  ASSERT_TRUE(output.ok()) << output.status();
+  const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
+  ASSERT_EQ(systems.size(), 2u);
+  EXPECT_EQ(systems[0].hardware_parameters.at("board_name"), first);
+  EXPECT_EQ(systems[1].name, second.substr(0, second.size() - 2) + "_2");
+  for (const auto& system : systems) {
+    int validation;
+    ASSERT_EQ(rmw_validate_node_name(system.name.c_str(), &validation, nullptr), RMW_RET_OK);
+    EXPECT_EQ(validation, RMW_NODE_NAME_VALID);
+  }
 }
 
 TEST_F(MappingTest, RequiresExplicitBoundsOnlyForMappedJoints) {

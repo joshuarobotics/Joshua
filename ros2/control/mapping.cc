@@ -15,6 +15,7 @@
 #include "config/validation.h"
 #include "hardware_interface/component_parser.hpp"
 #include "re2/re2.h"
+#include "rmw/validate_node_name.h"
 #include "tinyxml2.h"
 #include "utils/status_macros.h"
 
@@ -111,17 +112,23 @@ absl::StatusOr<const char*> InterfaceName(config::JointInterface interface) {
   return absl::InvalidArgumentError("Unsupported joint interface");
 }
 
+std::string HardwareSystemName(const std::string& board, std::set<std::string>& node_names) {
+  const auto base = absl::StrReplaceAll(board, {{"-", "_"}, {".", "_"}});
+  auto name = base.substr(0, RMW_NODE_NAME_MAX_NAME_LENGTH);
+  for (int index = 2; !node_names.insert(absl::AsciiStrToLower(name)).second; ++index) {
+    const auto suffix = absl::StrCat("_", index);
+    name = base.substr(0, RMW_NODE_NAME_MAX_NAME_LENGTH - suffix.size()) + suffix;
+  }
+  return name;
+}
+
 absl::StatusOr<XMLElement*> AddBoard(XMLElement* robot,
                                      const std::string& name,
                                      const config::ResolvedControlBoard& board,
                                      std::set<std::string>& node_names,
                                      const std::map<std::string, std::string>& vendor_plugins) {
-  const auto base = absl::StrReplaceAll(name, {{"-", "_"}, {".", "_"}});
-  auto system_name = base;
-  for (int suffix = 2; !node_names.insert(absl::AsciiStrToLower(system_name)).second; ++suffix)
-    system_name = absl::StrCat(base, "_", suffix);
   auto* system = robot->InsertNewChildElement("ros2_control");
-  system->SetAttribute("name", system_name.c_str());
+  system->SetAttribute("name", HardwareSystemName(name, node_names).c_str());
   system->SetAttribute("type", "system");
   auto* hardware = system->InsertNewChildElement("hardware");
   auto* plugin = hardware->InsertNewChildElement("plugin");

@@ -63,6 +63,7 @@ cc_library(
         "@abseil-cpp//absl/strings",
         "@re2",
         "@ros2_deps//:hardware_interface",
+        "@ros2_deps//:rmw",
     ],
 )
 
@@ -102,5 +103,6 @@ cc_test(
         "@googletest//:gtest_main",
         "@ros2_deps//:hardware_interface",
         "@ros2_deps//:rclcpp",
+        "@ros2_deps//:rmw",
     ],
 )
