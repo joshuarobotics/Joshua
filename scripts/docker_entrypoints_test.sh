@@ -120,7 +120,10 @@ for arch in ("x86", "arm64"):
     assert core["build"].get("target") != "ros2-control"
     assert control["build"]["target"] == "ros2-control"
     assert control["image"] != core["image"]
-    assert control["command"] == core["command"]
+    expected = core["command"].copy()
+    if arch == "arm64":
+        expected[expected.index("--config=arm64-base")] = "--config=control-arm64"
+    assert control["command"] == expected
     assert not control.get("privileged") and not control.get("devices")
     assert {v["target"] for v in control["volumes"]} == {"/workspace", "/root/.cache/bazel"}
 

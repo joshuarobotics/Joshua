@@ -109,14 +109,12 @@ py_test(
     srcs = ["package_metadata_test.py"],
     args = [
         "$(rootpath :ros2_control_pkg)",
-        "$(rootpath :map_joint_control)",
         "$(rootpath :installed_board_test)",
     ],
     data = [
         "testdata/arm.pbtxt",
         "testdata/arm.urdf",
         ":installed_board_test",
-        ":map_joint_control",
         ":ros2_control_pkg",
     ],
 )

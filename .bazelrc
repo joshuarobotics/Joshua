@@ -57,6 +57,9 @@ build:arm64-base --copt='-fPIC'
 build:arm64-base --copt='-ftls-model=global-dynamic'
 # build:arm64-base --@toolchains_llvm_bootstrapped//config:empty_sysroot=False
 
+build:control-arm64 --config=arm64-base
+build:control-arm64 --dynamic_mode=default
+
 # x86_64 Base Configuration
 build:x86 --config=x86-base
 

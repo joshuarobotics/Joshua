@@ -373,7 +373,7 @@ services:
         reservations:
           devices: !reset []
     container_name: joshua-build-u24-arm64
-    command: &build-u24-arm64
+    command:
       - /workspace/scripts/container_build.sh
       - u24
       - arm64
@@ -388,7 +388,14 @@ services:
       <<: *jazzy-arm64
       target: ros2-control
     image: joshua:u24-jazzy-control-arm64
-    command: *build-u24-arm64
+    command:
+      - /workspace/scripts/container_build.sh
+      - u24
+      - arm64
+      - ${TARGET:-//launcher:joshua_main_pkg}
+      - --config=u24
+      - --config=control-arm64
+      - --@rules_python//python/config_settings:python_version=3.12
     volumes:
       - .:/workspace
       - bazel-cache-u24-arm64:/root/.cache/bazel

@@ -146,6 +146,9 @@ docker compose build build-control-u24-x86
 ```
 
 For ARM64, use a native ARM64 host or Docker with ARM64 emulation enabled.
+The control build and tests use `--config=control-arm64` so the mapper
+and plugin link Joshua code directly. The core `arm64-base` configuration
+uses shared libraries that are only available in the Bazel output tree.
 
 ```bash
 docker compose build build-control-u24-arm64
@@ -160,7 +163,8 @@ The tests also extract the Debian payload and use Jazzy Resource Manager
 to load, activate, command and read back a Joshua mock board.
 The same service builds `//ros2/control:ros2_control_pkg`. The script installs
 `dist/u24/<x86|arm64>/joshua-ros2-control.deb` into a fresh container from
-the same image with networking disabled and no host device mounts. Expect
+the same image with networking disabled and no host device mounts. It runs
+the installed mapper on the mock preset and URDF without Bazel runfiles. Expect
 `joshua-ros2-control-smoke` to print both the upstream mock and Joshua
 board library paths, then exit 1
 with a setup hint when the test supplies an ament index without the plugin.
