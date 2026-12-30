@@ -9,6 +9,8 @@ case "$arch" in
 esac
 
 service="build-control-u24-$arch"
+docker compose run --rm "$service" bazel test --config=u24 --config="${arch}-base" \
+  --@rules_python//python/config_settings:python_version=3.12 //ros2/control/...
 TARGET=//ros2/control:ros2_control_pkg docker compose run --rm "$service"
 image=$(docker compose config --images "$service")
 package="$PWD/dist/u24/$arch/joshua-ros2-control.deb"

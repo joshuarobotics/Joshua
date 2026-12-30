@@ -1,5 +1,6 @@
 load("@rules_pkg//pkg:deb.bzl", "pkg_deb")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@rules_python//python:defs.bzl", "py_test")
 load("//:system_ros2_rules.bzl", "ros2_cpp_binary")
 
 ros2_cpp_binary(
@@ -38,4 +39,11 @@ pkg_deb(
     package = "joshua-ros2-control",
     package_file_name = "joshua-ros2-control.deb",
     version_file = "//:VERSION",
+)
+
+py_test(
+    name = "package_metadata_test",
+    srcs = ["package_metadata_test.py"],
+    args = ["$(rootpath :ros2_control_pkg)"],
+    data = [":ros2_control_pkg"],
 )

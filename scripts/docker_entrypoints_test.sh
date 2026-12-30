@@ -124,6 +124,20 @@ for arch in ("x86", "arm64"):
     assert not control.get("privileged") and not control.get("devices")
     assert {v["target"] for v in control["volumes"]} == {"/workspace", "/root/.cache/bazel"}
 
+for service in ("test-u22", "test-u24"):
+    command = compose["services"][service]["command"][2].replace("$$", "$")
+    for tests, status in (("", 0), ("//core:partial_test", 1), ("//core:unit_test", 0)):
+        stub = f'bazel() {{ if [[ $1 == query ]]; then echo "{tests}"; return {status}; else echo "$@"; fi; }}; '
+        result = subprocess.run(
+            ["bash", "-c", stub + command], env=dict(os.environ, AMENT_PREFIX_PATH="/test/ros"),
+            capture_output=True, text=True, timeout=10,
+        )
+        if tests and status == 0:
+            assert result.returncode == 0, (service, result)
+            assert result.stdout.split()[-1] == tests, (service, result)
+        else:
+            assert result.returncode != 0 and not result.stdout, (service, result)
+
 for service in ("run-u22", "run-u24"):
     # `config` re-escapes dollars for reusable Compose output.
     command = compose["services"][service]["command"][2].replace("$$", "$")

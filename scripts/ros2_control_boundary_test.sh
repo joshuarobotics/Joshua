@@ -9,7 +9,8 @@ for package in ros2_control hardware_interface controller_interface controller_m
 done
 
 boundary='let backend = //ros2/control/...:* + @ros2_deps//:hardware_interface + @ros2_deps//:pluginlib in
-  deps((//... + @ros2_deps//:all) except $backend, 1) intersect $backend'
+  let core = (//...:* + @ros2_deps//:all) except $backend in
+  (deps($core, 1) intersect $backend) union filter("^//ros2/control[/:]", buildfiles($core))'
 
 leaks=$(bazel query --noimplicit_deps "$boundary")
 if [[ -n "$leaks" ]]; then
@@ -20,10 +21,14 @@ fi
 
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
-mkdir "$fixture/invalid_consumer"
+mkdir -p "$fixture/invalid_consumer" "$fixture/ros2/control/fixture"
+touch "$fixture/ros2/control/fixture/BUILD"
+echo 'NAME = "invalid_consumer"' > "$fixture/ros2/control/fixture/params.bzl"
 cat > "$fixture/invalid_consumer/BUILD" <<'BUILD'
+load("//ros2/control/fixture:params.bzl", "NAME")
+
 filegroup(
-    name = "invalid_consumer",
+    name = NAME,
     srcs = [
         "//ros2/control:ros2_control_pkg",
         "//ros2/control:plugin_smoke.cc",
@@ -34,6 +39,7 @@ filegroup(
 BUILD
 
 leaks=$(bazel query --noimplicit_deps --package_path="%workspace%:$fixture" "$boundary")
+grep -Fxq '//ros2/control/fixture:params.bzl' <<<"$leaks"
 grep -Fxq '//ros2/control:ros2_control_pkg' <<<"$leaks"
 grep -Fxq '//ros2/control:plugin_smoke.cc' <<<"$leaks"
 grep -Fxq '@ros2_deps//:hardware_interface' <<<"$leaks"

@@ -137,7 +137,7 @@ jobs:
       - name: Check core image and Bazel dependencies without ros2_control
         run: docker compose run --rm ${{ matrix.service }} ./scripts/ros2_control_boundary_test.sh
 
-      - name: Install the Jazzy control package and test mock plugin discovery
+      - name: Run Jazzy adapter tests and verify installed mock plugin discovery
         if: matrix.os == 'u24'
         run: |
           docker compose build build-control-u24-x86

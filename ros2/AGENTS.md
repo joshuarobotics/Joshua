@@ -29,14 +29,16 @@ Record any vendor plugin that would need replacement.
 
 Only this subtree can depend on the Bazel `hardware_interface` and
 `pluginlib` targets. The [boundary test](../scripts/ros2_control_boundary_test.sh)
-checks the core images and explicit Bazel edges, including an invalid
-consumer. Review runtime lookups and configuration separately.
+checks the core images, explicit Bazel dependencies and Starlark loads
+from outside the adapter. Review runtime lookups and configuration separately.
 
 The optional [control package](control/BUILD) depends on the upstream
 `ros-jazzy-ros2-control` 4.x metapackage (including Controller Manager and
 `hardware_interface`) and `ros-jazzy-pluginlib` 5.x. The optional Jazzy
-control image uses the same major versions. The [package test](../scripts/ros2_control_package_test.sh)
-prints the resolved Debian revisions. The versions tested on amd64 and arm64
+control image uses the same major versions. The [metadata test](control/package_metadata_test.py)
+requires both version bounds for each dependency in the built Debian package.
+The [package test](../scripts/ros2_control_package_test.sh) prints the
+resolved Debian revisions. The versions tested on amd64 and arm64
 were ros2_control 4.50.0 and pluginlib 5.4.6. Rebuild with the matching
 Jazzy environment when updating these dependencies.
 

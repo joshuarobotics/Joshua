@@ -125,12 +125,15 @@ TARGET=//launcher:joshua_main_pkg docker compose run --rm build-u24-arm64
 ## Jazzy control package
 
 The default Humble and Jazzy images build and test Joshua without
-`ros2_control`. CI runs the [dependency check](ros2_control_boundary_test.sh)
+`ros2_control`. The `test-u22` and `test-u24` tasks exclude tests under
+`//ros2/control/...` and fail if core test discovery fails or returns no tests.
+CI runs the [dependency check](ros2_control_boundary_test.sh)
 in each image. Reproduce it with
 `docker compose run --rm test-u24 ./scripts/ros2_control_boundary_test.sh`
 or substitute `test-u22`. The check rejects an installed control stack and
 any explicit Bazel dependency from outside the adapter into its subtree or
-control libraries. A temporary package exercises forbidden dependencies
+control libraries. It also rejects direct and transitive Starlark loads from
+the adapter. A temporary consumer exercises a forbidden load and dependencies
 on an adapter target, source file and both libraries.
 
 Build and test the [optional ros2_control package](../ros2/AGENTS.md#jazzy-ros2_control-plugin-discovery)
@@ -148,8 +151,11 @@ docker compose build build-control-u24-arm64
 ./scripts/ros2_control_package_test.sh arm64
 ```
 
-The [test](ros2_control_package_test.sh) builds `//ros2/control:ros2_control_pkg`
-through the matching Compose build service. It installs
+The [test](ros2_control_package_test.sh) runs `bazel test //ros2/control/...`
+through the matching Compose build service with the Jazzy, CPU and Python
+settings used for the package. This checks the version bounds in the Debian
+`Depends` field even when the image already contains the ROS libraries.
+The same service builds `//ros2/control:ros2_control_pkg`. The script installs
 `dist/u24/<x86|arm64>/joshua-ros2-control.deb` into a fresh container from
 the same image with networking disabled and no host device mounts. Expect
 `joshua-ros2-control-smoke` to print the loaded mock library, then exit 1
