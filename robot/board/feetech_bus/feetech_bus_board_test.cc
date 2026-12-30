@@ -6,35 +6,13 @@
 #include "absl/status/status.h"
 #include "gtest/gtest.h"
 #include "robot/board/feetech_bus/feetech_protocol.h"
+#include "robot/board/feetech_bus/feetech_test_utils.h"
 #include "robot/board/proto/board.pb.h"
 #include "robot/comm/factory/comm_factory.h"
 #include "robot/comm/proto/comm.pb.h"
-#include "robot/comm/testing/fake_caller_sized_message_transport.h"
 
 namespace robot::board {
 namespace {
-
-using robot::comm::FakeCallerSizedMessageTransport;
-
-// Builds a well-formed Feetech status/response packet with the given
-// parameter bytes and error byte, matching the checksum arithmetic in
-// feetech_protocol.cc. Test-only: production code never builds responses,
-// only requests.
-std::vector<uint8_t> MakeStatusResponse(uint8_t servo_id,
-                                        uint8_t error,
-                                        const std::vector<uint8_t>& params) {
-  const uint8_t length = static_cast<uint8_t>(params.size() + 2);
-  std::vector<uint8_t> frame_from_id = {servo_id, length, error};
-  frame_from_id.insert(frame_from_id.end(), params.begin(), params.end());
-  uint32_t sum = 0;
-  for (uint8_t byte : frame_from_id) sum += byte;
-  const uint8_t checksum = static_cast<uint8_t>(~sum & 0xFF);
-
-  std::vector<uint8_t> response = {0xFF, 0xFF};
-  response.insert(response.end(), frame_from_id.begin(), frame_from_id.end());
-  response.push_back(checksum);
-  return response;
-}
 
 robot::board::Board MakeArmBusBoard() {
   robot::board::Board board;
@@ -58,7 +36,7 @@ robot::board::Board MakeArmBusBoard() {
 class FeetechBusBoardTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    transport_ = std::make_shared<FakeCallerSizedMessageTransport>();
+    transport_ = std::make_shared<FakeFeetechBus>();
     robot::comm::CommFactory::SetCommTransportFactoryForTesting(
         [this](const robot::comm::Comm&) -> absl::StatusOr<robot::comm::CommTransport> {
           ++transport_creations_;
@@ -79,7 +57,7 @@ class FeetechBusBoardTest : public ::testing::Test {
   }
 
   int transport_creations_ = 0;
-  std::shared_ptr<FakeCallerSizedMessageTransport> transport_;
+  std::shared_ptr<FakeFeetechBus> transport_;
 };
 
 TEST_F(FeetechBusBoardTest, InitIdentifiesEveryConfiguredServo) {
@@ -321,10 +299,43 @@ TEST_F(FeetechBusBoardTest, InvalidReturnLevelFailsBeforeAnyWrites) {
   EXPECT_EQ(transport_->write_calls_, 0);
 }
 
+TEST_F(FeetechBusBoardTest, SendOnlyHoldRequiresTorqueOffReadbackBeforeReuse) {
+  transport_->Identify(5, 0);
+  FeetechBusBoard board;
+  ASSERT_TRUE(board.Init(MakeArmBusBoard()).ok());
+  auto channel = board.OpenChannel(1).value();
+  transport_->Hold(5, 2048, 100, 0);
+  ASSERT_TRUE(channel->EnableAtPresentPosition(1700, 2300, 100).ok());
+  transport_->Reply(5, {0});
+  EXPECT_TRUE(channel->Disable().ok());
+  EXPECT_EQ(transport_->last_written_, feetech::BuildReadPacket(5, feetech::kRegTorqueEnable, 1));
+  transport_->Hold(5, 2048, 100, 0);
+  ASSERT_TRUE(channel->EnableAtPresentPosition(1700, 2300, 100).ok());
+  transport_->QueueResponse({});
+  EXPECT_FALSE(channel->Disable().ok());
+  EXPECT_FALSE(channel->SetTarget(TargetMode::kPosition, 2100).ok());
+  EXPECT_EQ(transport_->write_calls_, 4);
+}
+
+TEST_F(FeetechBusBoardTest, InsufficientReadbackBudgetRejectsHoldWithoutSendingAnything) {
+  QueueIdentifyAcks(5);
+  auto config = MakeArmBusBoard();
+  config.mutable_comm()->mutable_serial_config()->mutable_io_policy()->set_max_transfer_bytes(19);
+  FeetechBusBoard board;
+  ASSERT_TRUE(board.Init(config).ok());
+  auto channel = board.OpenChannel(1).value();
+  const auto calls = transport_->written_.size();
+  EXPECT_EQ(channel->EnableAtPresentPosition(1700, 2300, 100).code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(transport_->written_.size(), calls);
+}
+
 TEST_F(FeetechBusBoardTest, PositionHoldRestoresConfiguredSpeedAfterZeroSpeedAndDisable) {
   QueueIdentifyAcks(5);
   FeetechBusBoard board;
-  ASSERT_TRUE(board.Init(MakeArmBusBoard()).ok());
+  auto config = MakeArmBusBoard();
+  config.mutable_comm()->mutable_serial_config()->mutable_io_policy()->set_max_transfer_bytes(20);
+  ASSERT_TRUE(board.Init(config).ok());
   auto channel = board.OpenChannel(1).value();
   ASSERT_TRUE(channel->SetTarget(TargetMode::kVelocity, 0).ok());
   auto reply = [&](std::vector<uint8_t> data) {

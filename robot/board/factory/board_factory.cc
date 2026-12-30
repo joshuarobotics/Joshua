@@ -27,7 +27,9 @@ struct CachedBoard {
   robot::board::BoardType board_type;
   std::string config_key;
   std::shared_ptr<BoardInterface> board;
-  std::string joshua_serial_identity;
+  std::string serial_identity;
+  bool joshua_wire;
+  bool exclusive;
 };
 
 static std::mutex g_board_mutex;
@@ -97,7 +99,16 @@ const std::vector<BoardImplementation>& BoardFactory::Implementations() {
 }
 
 absl::StatusOr<std::shared_ptr<BoardInterface>> BoardFactory::GetOrCreate(
-    const robot::board::Board& input) {
+    const robot::board::Board& config) {
+  return Open(config, false);
+}
+
+absl::StatusOr<std::shared_ptr<BoardInterface>> BoardFactory::OpenExclusive(const Board& config) {
+  return Open(config, true);
+}
+
+absl::StatusOr<std::shared_ptr<BoardInterface>> BoardFactory::Open(const robot::board::Board& input,
+                                                                   bool exclusive) {
   ABSL_ASSIGN_OR_RETURN(const auto plan, ResolveBoardResources(input));
   const auto& config = plan.config;
   if (config.name().empty()) {
@@ -106,6 +117,7 @@ absl::StatusOr<std::shared_ptr<BoardInterface>> BoardFactory::GetOrCreate(
 
   std::lock_guard<std::mutex> lock(g_board_mutex);
   const auto port = JoshuaSerialPort(config);
+  const auto& comm = config.comm();
   auto resolved_config = config;
   auto key_config = config;
   std::string serial_identity;
@@ -114,6 +126,10 @@ absl::StatusOr<std::shared_ptr<BoardInterface>> BoardFactory::GetOrCreate(
     serial_identity = device.key;
     resolved_config.mutable_comm()->mutable_serial_config()->set_port(device.path);
     key_config.mutable_comm()->mutable_serial_config()->set_port(device.key);
+  } else if (comm.comm_type() == robot::comm::SERIAL && !comm.serial_config().port().empty()) {
+    ABSL_ASSIGN_OR_RETURN(auto device,
+                          robot::comm::ResolveSerialDeviceIdentity(comm.serial_config().port()));
+    serial_identity = device.key;
   }
   // Preserve legacy cache equivalence for omitted and explicit native pin zero.
   for (auto& c : *key_config.mutable_channels()) {
@@ -126,6 +142,8 @@ absl::StatusOr<std::shared_ptr<BoardInterface>> BoardFactory::GetOrCreate(
   const auto config_key = key_config.SerializeAsString();
   auto it = g_boards.find(config.name());
   if (it != g_boards.end()) {
+    if (exclusive || it->second.exclusive)
+      return absl::AlreadyExistsError("Board already in use: " + config.name());
     if (it->second.board_type != config.board_type()) {
       return absl::InvalidArgumentError(
           absl::StrCat("Board '",
@@ -144,10 +162,11 @@ absl::StatusOr<std::shared_ptr<BoardInterface>> BoardFactory::GetOrCreate(
 
   if (!serial_identity.empty()) {
     for (const auto& [name, cached] : g_boards) {
-      if (cached.joshua_serial_identity == serial_identity)
+      if (cached.serial_identity == serial_identity &&
+          (exclusive || cached.exclusive || (!port.empty() && cached.joshua_wire)))
         return absl::AlreadyExistsError(absl::StrCat(
-            "JoshuaWire serial port '",
-            port,
+            "Serial port '",
+            comm.serial_config().port(),
             "' already belongs to board '",
             name,
             "'; reference that board's channels instead of creating a second session."));
@@ -155,8 +174,20 @@ absl::StatusOr<std::shared_ptr<BoardInterface>> BoardFactory::GetOrCreate(
   }
   ABSL_ASSIGN_OR_RETURN(auto board, CreateBoard(config));
   ABSL_RETURN_IF_ERROR(board->InitResolved(resolved_config, plan));
-  g_boards[config.name()] = CachedBoard{config.board_type(), config_key, board, serial_identity};
+  g_boards[config.name()] = CachedBoard{
+      config.board_type(), config_key, board, serial_identity, !port.empty(), exclusive};
   return board;
+}
+
+absl::Status BoardFactory::ReleaseExclusive(const std::shared_ptr<BoardInterface>& board) {
+  std::lock_guard lock(g_board_mutex);
+  for (auto it = g_boards.begin(); it != g_boards.end(); ++it) {
+    if (it->second.board != board || !it->second.exclusive) continue;
+    const auto result = board->Teardown();
+    g_boards.erase(it);
+    return result;
+  }
+  return absl::FailedPreconditionError("Board has no exclusive session");
 }
 
 void BoardFactory::ShutdownAll() noexcept {

@@ -59,16 +59,24 @@ cc_test(
     ],
 )
 
+cc_library(
+    name = "feetech_test_utils",
+    testonly = True,
+    hdrs = ["feetech_test_utils.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//robot/comm/testing:fake_caller_sized_message_transport"],
+)
+
 cc_test(
     name = "feetech_bus_board_test",
     srcs = ["feetech_bus_board_test.cc"],
     deps = [
         ":feetech_bus_board",
         ":feetech_protocol",
+        ":feetech_test_utils",
         "//robot/board/proto:board_cc_proto",
         "//robot/comm/factory:comm_factory",
         "//robot/comm/proto:comm_cc_proto",
-        "//robot/comm/testing:fake_caller_sized_message_transport",
         "@abseil-cpp//absl/status:status",
         "@googletest//:gtest_main",
     ],

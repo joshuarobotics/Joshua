@@ -4,6 +4,9 @@
 #include "config/proto/robot.pb.h"
 #include "google/protobuf/repeated_ptr_field.h"
 #include "gtest/gtest.h"
+#include "robot/action/motors/position_units.h"
+#include "robot/board/feetech_bus/feetech_test_utils.h"
+#include "robot/comm/factory/comm_factory.h"
 
 namespace robot::action {
 namespace {
@@ -42,6 +45,7 @@ class ActionFactoryBoardPathTest : public ::testing::Test {
  protected:
   void TearDown() override {
     robot::board::BoardFactory::ResetForTesting();
+    robot::comm::CommFactory::SetCommTransportFactoryForTesting(nullptr);
   }
 };
 
@@ -84,6 +88,73 @@ TEST_F(ActionFactoryBoardPathTest, CreatesSts3215DriverOverMockBoardChannel) {
 
   ASSERT_TRUE(action_or.ok()) << action_or.status();
   EXPECT_EQ((*action_or)->GetId(), "sts3215_driver_servo_1");
+}
+
+TEST_F(ActionFactoryBoardPathTest, ExclusiveServoChainSharesTransportAndRetiresOnWriteFault) {
+  auto wire = std::make_shared<board::FakeFeetechBus>();
+  int opens = 0;
+  comm::CommFactory::SetCommTransportFactoryForTesting(
+      [&](const auto&) -> absl::StatusOr<comm::CommTransport> {
+        ++opens;
+        return comm::CommTransport{std::static_pointer_cast<comm::MessageTransport>(wire)};
+      });
+  auto config = MakeRobotWithMockServoBoard().boards(0);
+  config.set_board_type(board::FEETECH_BUS);
+  config.mutable_comm()->set_comm_type(comm::SERIAL);
+  config.mutable_comm()->set_transport_type(comm::MESSAGE);
+  auto* serial = config.mutable_comm()->mutable_serial_config();
+  serial->set_port("/offline/feetech");
+  serial->set_baudrate(1000000);
+  serial->set_message_adapter(comm::CALLER_SIZED);
+  config.mutable_channels(0)->mutable_servo_bus()->set_servo_id(1);
+  auto* second = config.add_channels();
+  second->set_index(1);
+  second->set_drive(board::SERVO_BUS_UART);
+  second->mutable_servo_bus()->set_servo_id(2);
+  wire->Identify(1);
+  EXPECT_FALSE(board::BoardFactory::OpenExclusive(config).ok());
+  EXPECT_EQ(wire.use_count(), 1);
+  wire->Identify(1);
+  wire->Identify(2);
+  auto bus = board::BoardFactory::OpenExclusive(config);
+  ASSERT_TRUE(bus.ok()) << bus.status();
+  auto alias = config;
+  alias.set_name("another");
+  alias.mutable_comm()->mutable_serial_config()->set_port("/offline/./feetech");
+  EXPECT_FALSE(board::BoardFactory::GetOrCreate(alias).ok());
+  EXPECT_EQ(opens, 2);
+  auto a = MakeBoardServoSingleAction().actuator();
+  a.mutable_sts3215_config()->set_move_speed(100);
+  auto b = a;
+  b.set_actuator_name("servo_2");
+  b.set_channel(1);
+  b.mutable_sts3215_config()->set_servo_id(2);
+  auto first = ActionFactory::CreateMotor(a, **bus);
+  auto next = ActionFactory::CreateMotor(b, **bus);
+  ASSERT_TRUE(first.ok());
+  ASSERT_TRUE(next.ok());
+  wire->Hold(1, 1024, 100);
+  wire->Hold(2, 2048, 100);
+  ASSERT_TRUE((*first)->EnableAtPresentPosition().ok());
+  ASSERT_TRUE((*next)->EnableAtPresentPosition().ok());
+  wire->Reply(2, {0, 8});
+  EXPECT_EQ((*next)->ReadPositionRadians().value(), kSts3215Ticks.ToRadians(2048));
+  const auto count = wire->written_.size();
+  EXPECT_FALSE((*first)->SetPosition(4096).ok());
+  EXPECT_EQ(wire->written_.size(), count);
+  wire->Reply(1);
+  ASSERT_TRUE((*first)->SetPosition(1234).ok());
+  EXPECT_FALSE((*next)->SetPosition(456).ok());
+  EXPECT_FALSE((*first)->SetPosition(567).ok());
+  EXPECT_EQ(wire->written_.size(), count + 2);
+  EXPECT_FALSE((*first)->SetTorque(0).ok());
+  EXPECT_FALSE((*next)->SetTorque(0).ok());
+  EXPECT_EQ(wire->write_calls_, 2);
+  first->reset();
+  next->reset();
+  EXPECT_TRUE(board::BoardFactory::ReleaseExclusive(*bus).ok());
+  EXPECT_EQ(wire.use_count(), 1);
+  EXPECT_EQ(opens, 2);
 }
 
 // Board-layer single action: MOTOR_STEPPER_NEMA17 bound to a MOCK board's

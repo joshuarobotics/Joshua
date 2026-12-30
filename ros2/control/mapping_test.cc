@@ -82,7 +82,7 @@ TEST_F(MappingTest, ProducesRepeatableSharedSystemAndOrderedControllerParameters
   const auto& system = systems.front();
   EXPECT_EQ(system.name, "joshua_board_1");
   EXPECT_EQ(system.hardware_parameters.at("board_name"), "arm_bus");
-  EXPECT_EQ(system.hardware_plugin_name, "mock_components/GenericSystem");
+  EXPECT_EQ(system.hardware_plugin_name, "joshua_control/BoardSystem");
   ASSERT_EQ(system.joints.size(), 2u);
   EXPECT_EQ(system.joints[0].name, "wrist");
   EXPECT_EQ(system.joints[0].parameters.at("channel"), "2");
@@ -213,6 +213,7 @@ TEST_F(MappingTest, HardwareNodeNamesAreDistinctAndIndependentOfBoardNames) {
   auto& robot = *cfg.mutable_robot();
   auto& control = *robot.mutable_joint_control();
   control.clear_vendor_boards();
+  control.mutable_joints(1)->mutable_sts3215_config()->set_move_speed(100);
   const std::vector<std::string> names = {"controller_manager",
                                           "2nd-arm.bus",
                                           "2nd arm/bus",
@@ -299,6 +300,17 @@ TEST_F(MappingTest, RejectsUnrepresentedVendorSettingsWithoutRestrictingJoshua) 
   serial.set_post_open_settle_ms(2000);
   auto joshua = MapJointControl(cfg, model);
   EXPECT_TRUE(joshua.ok()) << joshua.status();
+}
+
+TEST_F(MappingTest, PhysicalJoshuaBoardMustSupportMeasuredEnable) {
+  UseTwoBuses();
+  auto& control = *cfg.mutable_robot()->mutable_joint_control();
+  control.clear_vendor_boards();
+  const auto invalid = MapJointControl(cfg, model);
+  ASSERT_FALSE(invalid.ok());
+  EXPECT_NE(invalid.status().message().find("elbow"), std::string::npos);
+  control.mutable_joints(1)->mutable_sts3215_config()->set_move_speed(100);
+  EXPECT_TRUE(MapJointControl(cfg, model).ok());
 }
 
 TEST_F(MappingTest, RequiresAnExplicitMockForEachVendorWithoutExportingDeviceSettings) {

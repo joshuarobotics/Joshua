@@ -1,10 +1,15 @@
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 REQUIRED = {
     "ros-jazzy-ros2-control (>= 4)",
     "ros-jazzy-ros2-control (<< 5)",
+    "ros-jazzy-hardware-interface (>= 4.50.0)",
+    "ros-jazzy-hardware-interface (<< 5)",
     "ros-jazzy-pluginlib (>= 5)",
     "ros-jazzy-pluginlib (<< 6)",
 }
@@ -15,6 +20,25 @@ def missing_dependencies(depends):
 
 
 class PackageMetadataTest(unittest.TestCase):
+    def test_installed_board_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            arm = Path("ros2/control/testdata/arm").absolute()
+            preset = arm.with_suffix(".pbtxt")
+            output = root / "generated"
+            subprocess.run(["dpkg-deb", "-x", sys.argv[1], root], check=True)
+            subprocess.run(
+                [sys.argv[2], preset, arm.with_suffix(".urdf"), output], check=True
+            )
+            env = os.environ.copy()
+            env["AMENT_PREFIX_PATH"] = (
+                str(root / "opt/ros/jazzy") + ":" + env["AMENT_PREFIX_PATH"]
+            )
+            env["JOSHUA_CONTROL_CONFIG"] = str(preset)
+            subprocess.run(
+                [Path(sys.argv[3]).absolute()], cwd=output, env=env, check=True
+            )
+
     def test_deb_requires_supported_major_versions(self):
         depends = subprocess.check_output(
             ["dpkg-deb", "--field", sys.argv[1], "Depends"], text=True

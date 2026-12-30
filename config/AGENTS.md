@@ -462,6 +462,9 @@ zero ticks. Every declared Feetech board must pass the
 offline, including unused channels. Use `SERIAL` with `MESSAGE` transport
 and the `CALLER_SIZED` adapter. Assign unique channel indices and servo
 IDs per bus and keep `move_time_ms` in 0–65535 ms.
+For a Joshua-owned Feetech board in `joint_control` or a single action with
+`hold_position_on_enable`, leave `serial_config.io_policy.max_transfer_bytes`
+at its default or set it to at least 20 for measured hold verification.
 
 ### JoshuaWire host coordinator policy
 

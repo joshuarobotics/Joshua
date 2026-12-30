@@ -9,4 +9,6 @@ absl::Status ValidateServoBusChannelConfig(const Board& board, const Channel& ch
 
 absl::Status ValidateFeetechBusConfig(const Board& config);
 
+absl::Status ValidateFeetechPositionHold(const Board& board);
+
 }  // namespace robot::board

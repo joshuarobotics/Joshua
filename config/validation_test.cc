@@ -352,6 +352,23 @@ TEST(ValidationTest, JointControlChecksSupportedPositionBindings) {
   EXPECT_EQ(ValidateAndResolveJointMapping(cfg, PhysicalLayout{}).status(), unsupported);
 }
 
+TEST(ValidationTest, JoshuaPositionHoldRequiresTheFullReadbackTransaction) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto* policy =
+      robot.mutable_boards(0)->mutable_comm()->mutable_serial_config()->mutable_io_policy();
+  policy->set_max_transfer_bytes(19);
+  auto status = ValidateConfig(cfg);
+  EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_NE(status.message().find("max_transfer_bytes"), std::string::npos);
+  EXPECT_NE(status.message().find("20"), std::string::npos);
+  policy->set_max_transfer_bytes(20);
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  policy->set_max_transfer_bytes(19);
+  robot.mutable_joint_control()->add_vendor_boards("bus");
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+}
+
 TEST(ValidationTest, JointControlAllowsOneOwnerForMultipleDistinctChannels) {
   auto cfg = ControlledArm();
   auto& robot = *cfg.mutable_robot();
@@ -643,6 +660,18 @@ TEST(ValidationTest, StsPositionHoldRequiresBoundedSpeedLimitsAndMatchingChannel
   sts->set_hold_position_on_enable(true);
   sts->set_move_speed(100);
   ASSERT_TRUE(ValidateConfig(config).ok()) << ValidateConfig(config);
+  auto* policy = config.mutable_robot()
+                     ->mutable_boards(0)
+                     ->mutable_comm()
+                     ->mutable_serial_config()
+                     ->mutable_io_policy();
+  policy->set_max_transfer_bytes(19);
+  EXPECT_FALSE(ValidateConfig(config).ok());
+  sts->set_hold_position_on_enable(false);
+  EXPECT_TRUE(ValidateConfig(config).ok());
+  sts->set_hold_position_on_enable(true);
+  policy->set_max_transfer_bytes(20);
+  ASSERT_TRUE(ValidateConfig(config).ok());
   for (auto speed : {0, 32768}) {
     sts->set_move_speed(speed);
     EXPECT_FALSE(ValidateConfig(config).ok());

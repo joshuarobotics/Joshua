@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "robot/action/interfaces/action_interface.h"
 #include "utils/robot_time.h"
 
@@ -26,6 +27,15 @@ class ActuatorInterface : public ActionInterface {
   virtual absl::Status SetSpeed(float value) = 0;
   virtual absl::Status SetPosition(float angle) = 0;
   virtual absl::Status SetTorque(float torque) = 0;
+  virtual absl::Status CheckJointCommand(const JointCommand&) const {
+    return absl::UnimplementedError("No joint command preflight");
+  }
+  virtual absl::StatusOr<double> ReadPositionRadians() {
+    return absl::UnimplementedError("No position feedback in radians");
+  }
+  virtual absl::Status EnableAtPresentPosition() {
+    return absl::UnimplementedError("No measured-position enable");
+  }
   virtual absl::Status SetMiddlePosition() {
     return absl::UnimplementedError("SetMiddlePosition not implemented");
   };

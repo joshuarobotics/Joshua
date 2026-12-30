@@ -1,0 +1,32 @@
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+
+#include "gtest/gtest.h"
+#include "hardware_interface/resource_manager.hpp"
+#include "rclcpp/rclcpp.hpp"
+
+TEST(InstalledBoardTest, ResourceManagerRunsThePackagedJoshuaMock) {
+  std::ifstream input("robot.urdf");
+  ASSERT_TRUE(input);
+  hardware_interface::ResourceManagerParams params;
+  params.robot_description.assign(std::istreambuf_iterator<char>(input), {});
+  params.clock = std::make_shared<rclcpp::Clock>(RCL_ROS_TIME);
+  params.activate_all = true;
+  hardware_interface::ResourceManager manager(params, true);
+  ASSERT_TRUE(manager.are_components_initialized());
+  ASSERT_EQ(manager.command_interface_keys().size(), 2u);
+  ASSERT_EQ(manager.state_interface_keys().size(), 2u);
+
+  auto wrist = manager.claim_command_interface("wrist/position");
+  auto elbow = manager.claim_command_interface("elbow/position");
+  auto position = manager.claim_state_interface("elbow/position");
+  ASSERT_TRUE(wrist.set_value(0.5));
+  ASSERT_TRUE(elbow.set_value(1.25));
+  const rclcpp::Time time(0);
+  const rclcpp::Duration period(0, 10000000);
+  ASSERT_EQ(manager.write(time, period).result, hardware_interface::return_type::OK);
+  ASSERT_EQ(manager.read(time, period).result, hardware_interface::return_type::OK);
+  EXPECT_NEAR(position.get_optional().value(), 1.25, 1e-6);
+}

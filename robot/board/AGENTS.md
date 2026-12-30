@@ -26,6 +26,12 @@ ActionFactory and PerceptionFactory resolve named boards/channels through the
 shared BoardFactory; ValidateMotorChannel rejects incompatible motor/drive pairs.
 One board instance and communication lease serve compatible local consumers.
 
+For a lifecycle that owns the entire board, `BoardFactory::OpenExclusive`
+reserves its name and serial device identity against other factory users.
+Release all drivers and channels before `ReleaseExclusive` tears down that
+session. The reservation is local to the factory cache. Validate external
+bus ownership in the preset before opening any board.
+
 BoardInterface owns initialization, channel lookup, and teardown. BoardChannel
 owns enable/disable, native-unit target operations, and feedback. Motor drivers
 own conversion into those native units. Binary torque-enable registers use
@@ -49,8 +55,15 @@ Servo IDs range from 1 through 253. Zero is unset in Joshua.
 
 At identification, read each servo's status-return level (register 8). Level 1
 writes must consume and validate the acknowledgment before releasing the bus.
-Level 0 writes are send-only. Preserve the configured reply policy and never
-retry a write automatically.
+Level 0 writes are send-only. When disabling a measured hold on a level 0
+servo, read the torque register under the same lock and require zero.
+Missing or nonzero readback faults the bus. Ordinary level 0 torque commands
+retain their send-only behavior. Never retry a write automatically.
+
+The measured STS3215 hold requires at least 20 bytes per serial transfer.
+Reading back position, time and speed takes an 8-byte request and a 12-byte
+reply. Check this budget before opening a configured hold session and reject
+direct hold requests on an undersized bus before sending any packets.
 
 An explicit STS3215 position-hold enable serializes the entire operation on the
 shared bus. It checks the servo model, position mode, native limits, torque,
@@ -59,7 +72,10 @@ inside the servo's angle registers. If either end exceeds them, enable
 fails before the first goal write. The first goal write uses the measured tick and may
 itself energize the servo. Read back the goal and stationary position before
 explicit torque enable, then verify again if an enable write was needed. On
-failure after a goal write, attempt torque disable. A register discrepancy
+failure after attempting the first goal write, the channel owns the single
+disable attempt for that servo. Return `ABORTED` if rollback is unconfirmed
+or a failed hold read has retired the bus, including during preflight.
+Preflight failures leave the servo untouched. A register discrepancy
 can be detected only after the device responds. These checks bound the host
 command, while physical displacement depends on firmware, telemetry and load.
 

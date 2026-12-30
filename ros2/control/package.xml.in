@@ -1,0 +1,10 @@
+<package format="3">
+  <name>joshua_control</name>
+  <version>@VERSION@</version>
+  <description>Joshua board adapter for ros2_control</description>
+  <maintainer email="noreply@github.com">Joshua contributors</maintainer>
+  <license>Apache-2.0</license>
+  <url type="bugtracker">https://github.com/joshuarobotics/Joshua/issues</url>
+  <exec_depend>hardware_interface</exec_depend>
+  <exec_depend>pluginlib</exec_depend>
+</package>

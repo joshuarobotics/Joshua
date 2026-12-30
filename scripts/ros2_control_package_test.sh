@@ -3,13 +3,13 @@ set -euo pipefail
 
 arch=${1:-x86}
 case "$arch" in
-  x86) expected=amd64 ;;
-  arm64) expected=arm64 ;;
+  x86) expected=amd64; config=x86-base ;;
+  arm64) expected=arm64; config=control-arm64 ;;
   *) echo "Usage: $0 [x86|arm64]" >&2; exit 2 ;;
 esac
 
 service="build-control-u24-$arch"
-docker compose run --rm "$service" bazel test --config=u24 --config="${arch}-base" \
+docker compose run --rm "$service" bazel test --config=u24 --config="$config" \
   --@rules_python//python/config_settings:python_version=3.12 //ros2/control/...
 TARGET=//ros2/control:ros2_control_pkg docker compose run --rm "$service"
 image=$(docker compose config --images "$service")
@@ -24,6 +24,7 @@ test -x /opt/ros/jazzy/lib/controller_manager/ros2_control_node
 loaded=$(joshua-ros2-control-smoke)
 echo "$loaded"
 grep -Fq 'Loaded mock_components/GenericSystem from /opt/ros/jazzy/lib/libmock_components.so' <<<"$loaded"
+grep -Fq 'Loaded joshua_control/BoardSystem from /opt/ros/jazzy/lib/libjoshua_board_system.so' <<<"$loaded"
 
 prefix=$(mktemp -d)
 mkdir -p "$prefix/share/ament_index/resource_index/packages"

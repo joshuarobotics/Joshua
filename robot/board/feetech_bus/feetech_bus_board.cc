@@ -19,6 +19,7 @@ namespace robot::board {
 
 struct FeetechBusSharedState {
   std::shared_ptr<robot::comm::CallerSizedMessageTransport> transport;
+  absl::Status hold_config_status;
   // Allows one request/response exchange at a time on the half-duplex bus.
   std::mutex bus_mutex;
   // Protected by bus_mutex. Vendor replies have no transaction identity, so a
@@ -56,7 +57,7 @@ class FeetechBusChannel : public BoardChannel {
 
   absl::Status Disable() override {
     std::lock_guard lock(state_->bus_mutex);
-    return WriteTorqueEnableLocked(false);
+    return DisableLocked();
   }
 
   absl::Status SetTarget(TargetMode mode, float value) override {
@@ -90,6 +91,7 @@ class FeetechBusChannel : public BoardChannel {
 
   absl::Status EnableAtPresentPosition(float lower, float upper, uint32_t move_speed) override {
     std::lock_guard lock(state_->bus_mutex);
+    ABSL_RETURN_IF_ERROR(state_->hold_config_status);
     if (state_->feedback_uncertain)
       return absl::FailedPreconditionError(
           "Restart the Feetech session after uncertain feedback before position hold");
@@ -117,21 +119,36 @@ class FeetechBusChannel : public BoardChannel {
           "Position hold requires a disabled, stationary servo within limits");
 
     staged_move_speed_ = static_cast<uint16_t>(move_speed);
+    verify_disable_ = !acknowledge_writes_;
     auto status = HoldPositionLocked(position);
     if (!status.ok()) {
-      auto disabled = WriteTorqueEnableLocked(false);
+      auto disabled = DisableLocked();
       if (!disabled.ok())
-        return absl::Status(status.code(),
-                            absl::StrCat(status.message(), "; disable: ", disabled.message()));
+        return absl::AbortedError(
+            absl::StrCat(status.message(), "; disable unconfirmed: ", disabled.message()));
     }
     return status;
   }
 
  private:
+  absl::Status DisableLocked() {
+    ABSL_RETURN_IF_ERROR(WriteTorqueEnableLocked(false));
+    if (!verify_disable_) return absl::OkStatus();
+    auto torque = ReadRegistersLocked(feetech::kRegTorqueEnable, 1);
+    if (!torque.ok()) return state_->FailExchange(torque.status());
+    if ((*torque)[0] != 0)
+      return state_->FailExchange(absl::FailedPreconditionError("STS3215 torque remains enabled"));
+    verify_disable_ = false;
+    return absl::OkStatus();
+  }
+
   absl::StatusOr<std::vector<uint8_t>> ReadForEnableLocked(uint8_t address, uint8_t count) {
     if (!state_->exchange_fault.ok()) return state_->exchange_fault;
     auto data = ReadRegistersLocked(address, count);
-    if (!data.ok()) return state_->FailExchange(data.status());
+    if (!data.ok()) {
+      state_->FailExchange(data.status()).IgnoreError();
+      return absl::AbortedError(state_->exchange_fault.message());
+    }
     return data;
   }
 
@@ -148,7 +165,8 @@ class FeetechBusChannel : public BoardChannel {
   }
 
   absl::Status VerifyHoldLocked(uint16_t position) {
-    ABSL_ASSIGN_OR_RETURN(auto goal, ReadForEnableLocked(feetech::kRegGoalPosition, 6));
+    ABSL_ASSIGN_OR_RETURN(auto goal,
+                          ReadForEnableLocked(feetech::kRegGoalPosition, feetech::kGoalBlockBytes));
     ABSL_ASSIGN_OR_RETURN(auto feedback, ReadForEnableLocked(feetech::kRegPresentPosition, 4));
     if (feetech::DecodeUint16Le(goal[0], goal[1]) != position ||
         feetech::DecodeUint16Le(goal[4], goal[5]) != staged_move_speed_ ||
@@ -229,6 +247,7 @@ class FeetechBusChannel : public BoardChannel {
   const uint8_t servo_id_;
   const uint16_t move_time_ms_;
   const bool acknowledge_writes_;
+  bool verify_disable_ = false;
   uint16_t staged_move_speed_ = 0;
 };
 
@@ -278,6 +297,7 @@ absl::Status FeetechBusBoard::Init(const robot::board::Board& config) {
   ABSL_RETURN_IF_ERROR(ValidateFeetechBusConfig(config));
 
   auto state = std::make_shared<FeetechBusSharedState>();
+  state->hold_config_status = ValidateFeetechPositionHold(config);
   ABSL_ASSIGN_OR_RETURN(auto comm, robot::comm::CommFactory::CreateComm(config.comm()));
   ABSL_ASSIGN_OR_RETURN(auto message,
                         robot::comm::GetCommTransport<robot::comm::MessageTransport>(comm));

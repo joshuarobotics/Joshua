@@ -3,6 +3,7 @@
 #include <memory>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "robot/board/interfaces/board_interface.h"
 #include "robot/board/proto/board.pb.h"
@@ -30,6 +31,9 @@ class BoardFactory {
   static absl::StatusOr<std::shared_ptr<BoardInterface>> GetOrCreate(
       const robot::board::Board& config);
 
+  static absl::StatusOr<std::shared_ptr<BoardInterface>> OpenExclusive(const Board& config);
+  static absl::Status ReleaseExclusive(const std::shared_ptr<BoardInterface>& board);
+
   // Release node consumers first. Tears down every cached board, even on failure.
   static void ShutdownAll() noexcept;
 
@@ -41,6 +45,7 @@ class BoardFactory {
   BoardFactory& operator=(const BoardFactory&) = delete;
 
  private:
+  static absl::StatusOr<std::shared_ptr<BoardInterface>> Open(const Board& config, bool exclusive);
   BoardFactory() = default;
 };
 

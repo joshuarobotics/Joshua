@@ -1051,7 +1051,7 @@ cc_library(
     name = "hardware_interface",
     hdrs = glob([path + "/**/*" for path in _HARDWARE_INCLUDES], allow_empty = True),
     includes = _HARDWARE_INCLUDES,
-    linkopts = ["-lhardware_interface"],
+    linkopts = ["-lhardware_interface", "-lrclcpp_lifecycle", "-lfmt"],
     target_compatible_with = _CONTROL_COMPATIBILITY,
     visibility = _CONTROL_VISIBILITY,
     deps = [":rclcpp", ":std_msgs"],

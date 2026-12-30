@@ -23,6 +23,7 @@ TEST(FeetechProtocolTest, TorqueDisableWriteMatchesLegacyBytes) {
 
 TEST(FeetechProtocolTest, PresentPositionReadMatchesLegacyBytes) {
   auto packet = BuildReadPacket(/*servo_id=*/1, kRegPresentPosition, 2);
+  EXPECT_EQ(packet.size(), kReadPacketBytes);
   EXPECT_EQ(packet, (std::vector<uint8_t>{0xFF, 0xFF, 0x01, 0x04, 0x02, 0x38, 0x02, 0xBE}));
 }
 
@@ -32,6 +33,7 @@ TEST(FeetechProtocolTest, GoalPositionBurstBundlesPositionTimeSpeed) {
   auto speed_bytes = EncodeUint16Le(3000);
   data.insert(data.end(), time_bytes.begin(), time_bytes.end());
   data.insert(data.end(), speed_bytes.begin(), speed_bytes.end());
+  EXPECT_EQ(data.size(), kGoalBlockBytes);
   auto packet = BuildWritePacket(/*servo_id=*/2, kRegGoalPosition, data);
 
   // Header(2) + id + length + instr + addr + 6 data bytes + checksum = 13.

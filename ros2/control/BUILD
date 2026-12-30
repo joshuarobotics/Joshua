@@ -13,12 +13,29 @@ ros2_cpp_binary(
     ],
 )
 
+genrule(
+    name = "plugin_manifest",
+    srcs = [
+        "package.xml.in",
+        "//:VERSION",
+    ],
+    outs = ["package.xml"],
+    cmd = """sed "s/@VERSION@/$$(cat $(location //:VERSION))/" $(location package.xml.in) > $@""",
+)
+
 pkg_tar(
     name = "control_files",
-    srcs = [":joshua-ros2-control-smoke"],
+    empty_files = ["opt/ros/jazzy/share/ament_index/resource_index/packages/joshua_control"],
     extension = "tar.gz",
-    mode = "0755",
-    package_dir = "usr/bin",
+    files = {
+        ":joshua-ros2-control-smoke": "usr/bin/joshua-ros2-control-smoke",
+        ":libjoshua_board_system.so": "opt/ros/jazzy/lib/libjoshua_board_system.so",
+        ":plugin_manifest": "opt/ros/jazzy/share/joshua_control/package.xml",
+        "joshua_control.xml": "opt/ros/jazzy/share/joshua_control/joshua_control.xml",
+        "plugin_index": "opt/ros/jazzy/share/ament_index/resource_index/hardware_interface__pluginlib__plugin/joshua_control",
+    },
+    mode = "0644",
+    modes = {"usr/bin/joshua-ros2-control-smoke": "0755"},
 )
 
 pkg_deb(
@@ -31,10 +48,12 @@ pkg_deb(
     depends = [
         "ros-jazzy-ros2-control (>= 4)",
         "ros-jazzy-ros2-control (<< 5)",
+        "ros-jazzy-hardware-interface (>= 4.50.0)",
+        "ros-jazzy-hardware-interface (<< 5)",
         "ros-jazzy-pluginlib (>= 5)",
         "ros-jazzy-pluginlib (<< 6)",
     ],
-    description = "Joshua ROS 2 Jazzy control dependencies and mock hardware discovery check",
+    description = "Joshua ROS 2 Jazzy board system and hardware discovery check",
     distribution = "noble",
     maintainer = "Joshua contributors",
     package = "joshua-ros2-control",
@@ -42,11 +61,32 @@ pkg_deb(
     version_file = "//:VERSION",
 )
 
+cc_binary(
+    name = "installed_board_test",
+    testonly = True,
+    srcs = ["installed_board_test.cc"],
+    deps = [
+        "@googletest//:gtest_main",
+        "@ros2_deps//:hardware_interface",
+        "@ros2_deps//:rclcpp",
+    ],
+)
+
 py_test(
     name = "package_metadata_test",
     srcs = ["package_metadata_test.py"],
-    args = ["$(rootpath :ros2_control_pkg)"],
-    data = [":ros2_control_pkg"],
+    args = [
+        "$(rootpath :ros2_control_pkg)",
+        "$(rootpath :map_joint_control)",
+        "$(rootpath :installed_board_test)",
+    ],
+    data = [
+        "testdata/arm.pbtxt",
+        "testdata/arm.urdf",
+        ":installed_board_test",
+        ":map_joint_control",
+        ":ros2_control_pkg",
+    ],
 )
 
 cc_library(
@@ -102,5 +142,58 @@ cc_test(
         "@ros2_deps//:hardware_interface",
         "@ros2_deps//:rclcpp",
         "@ros2_deps//:rmw",
+    ],
+)
+
+cc_library(
+    name = "board_system",
+    srcs = ["board_system.cc"],
+    hdrs = ["board_system.h"],
+    deps = [
+        ":mapping",
+        "//config:config_utils",
+        "//config:validation",
+        "//robot/action/factory:action_factory",
+        "//robot/action/interfaces:actuator_interface",
+        "//robot/board/factory:board_factory",
+        "//robot/board/factory:board_resolver",
+        "//robot/board/interfaces:board_interfaces",
+        "//utils:status_macros",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+        "@ros2_deps//:hardware_interface",
+    ],
+)
+
+cc_binary(
+    name = "libjoshua_board_system.so",
+    srcs = ["board_system_plugin.cc"],
+    linkopts = ["-Wl,-z,defs"],
+    linkshared = True,
+    linkstatic = True,
+    deps = [
+        ":board_system",
+        "@ros2_deps//:pluginlib",
+    ],
+)
+
+cc_test(
+    name = "board_system_test",
+    srcs = ["board_system_test.cc"],
+    data = [
+        "testdata/arm.pbtxt",
+        "testdata/arm.urdf",
+    ],
+    deps = [
+        ":board_system",
+        ":mapping",
+        "//config:config_utils",
+        "//robot/action/motors:position_units",
+        "//robot/board/feetech_bus:feetech_protocol",
+        "//robot/board/feetech_bus:feetech_test_utils",
+        "//robot/comm/factory:comm_factory",
+        "@googletest//:gtest_main",
+        "@protobuf",
+        "@ros2_deps//:hardware_interface",
     ],
 )

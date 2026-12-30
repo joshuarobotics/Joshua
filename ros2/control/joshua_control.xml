@@ -1,0 +1,7 @@
+<library path="joshua_board_system">
+  <class name="joshua_control/BoardSystem"
+         type="ros2_control_adapter::BoardSystem"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>Position joints sharing a Joshua board session.</description>
+  </class>
+</library>
