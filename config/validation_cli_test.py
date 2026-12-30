@@ -461,7 +461,14 @@ robot {
                         "validator depends on perception implementation",
                     )
                 if label.startswith("//robot/action/") and "/proto:" not in label:
-                    self.fail("validator depends on action implementation")
+                    self.assertIn(
+                        label,
+                        {
+                            "//robot/action/motors/drivers:sts3215_units",
+                            "//robot/action/motors/drivers:sts3215_units.h",
+                        },
+                        "validator depends on action implementation",
+                    )
 
     def test_size_boundary_and_escaping(self):
         with tempfile.TemporaryDirectory() as temp:

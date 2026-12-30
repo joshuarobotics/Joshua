@@ -449,6 +449,11 @@ while JointState uses SI and selects the configured actuator by message name.
 Position encoding remains inside JointCommand for internal consumers. Scalar
 producers must convert normalized outputs before publishing.
 
+STS3215 idle calibration must be finite and in the hardware range of
+0–4095 ticks. It can fall outside the operational range. Omission retains
+zero ticks. Feetech `move_time_ms` must fit the unsigned 16-bit register
+(0–65535 ms). Both constraints are checked before opening a bus.
+
 ### JoshuaWire host coordinator policy
 
 For a Joshua `FRAME_STREAM` board, `joshua_wire_host_policy` configures the shared
