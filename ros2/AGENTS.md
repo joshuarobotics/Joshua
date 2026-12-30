@@ -64,6 +64,10 @@ directories, for its dependencies. See the [build and smoke commands](../scripts
 
 ## Offline Jazzy joint mapping
 
+For OpenUSD robots, [prepare and check a plain URDF 1.0](../tools/model/AGENTS.md#prepare-the-two-joint-mock)
+before deployment. The mapper and launcher accept the same URDF input path
+for prepared models and directly authored files. Neither requires OpenUSD.
+
 [MapJointControl](control/mapping.h) combines a [validated joint group](../config/AGENTS.md#coordinated-joint-mapping)
 and a supplied URDF. Use a plain robot description without existing
 `ros2_control` blocks. Each controlled joint must be a non-mimic revolute

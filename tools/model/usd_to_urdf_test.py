@@ -1,0 +1,192 @@
+import math
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ARM = Path("tools/model/testdata/arm.usda").read_text()
+
+
+class ModelTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.source = Path(directory.name) / "arm.usda"
+        self.model = self.source.with_suffix(".urdf")
+
+    def prepare(self, source=ARM, *args, error=None):
+        self.source.write_text(source)
+        result = subprocess.run(
+            [sys.argv[1], self.source, self.model, *args],
+            text=True,
+            capture_output=True,
+        )
+        if error is None:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return ET.parse(self.model).getroot()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertRegex(result.stderr, error)
+
+    def test_plain_arm(self):
+        robot = self.prepare()
+        self.assertEqual(robot.attrib, {"name": "mock_arm", "version": "1.0"})
+        self.assertIsNone(robot.find("ros2_control"))
+        self.assertEqual(
+            [link.get("name") for link in robot.findall("link")],
+            ["base", "forearm", "hand"],
+        )
+        for name, parent, child, axis, upper in (
+            ("elbow", "base", "forearm", "0 1 0", 1.6),
+            ("wrist", "forearm", "hand", "0 0 1", 3.2),
+        ):
+            joint = robot.find(f"joint[@name='{name}']")
+            self.assertEqual(joint.get("type"), "revolute")
+            self.assertEqual(joint.find("parent").get("link"), parent)
+            self.assertEqual(joint.find("child").get("link"), child)
+            self.assertEqual(joint.find("axis").get("xyz"), axis)
+            limit = joint.find("limit")
+            self.assertAlmostEqual(float(limit.get("upper")), upper)
+            self.assertEqual(float(limit.get("lower")), 0)
+            self.assertEqual(float(limit.get("effort")), 1)
+            self.assertEqual(float(limit.get("velocity")), 1)
+
+    def test_centimeters_and_rotated_frame(self):
+        source = ARM.replace("metersPerUnit = 1", "metersPerUnit = 0.01")
+        source = source.replace(
+            ') {}\n\n    def PhysicsRevoluteJoint "elbow"',
+            ''')
+    {
+        double3 xformOp:translate = (10, -25, 6)
+        float3 xformOp:rotateXYZ = (15, 20, -30)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+
+    def PhysicsRevoluteJoint "elbow"''',
+        )
+        source = source.replace(
+            'uniform token physics:axis = "Z"',
+            """
+        float3 physics:localPos0 = (10, -25, 6)
+        quatf physics:localRot0 = (0.93724686, 0.16872216, 0.13302687, -0.27459973)
+        uniform token physics:axis = "Z" """,
+        )
+        source = source.replace("lowerLimit = 0", "lowerLimit = -90").replace(
+            "effort = 1", "effort = 2.5"
+        )
+        wrist = self.prepare(source).find("joint[@name='wrist']")
+        origin = wrist.find("origin")
+        self.assertEqual(
+            list(map(float, origin.get("xyz").split())), [0.1, -0.25, 0.06]
+        )
+        for actual, degrees in zip(
+            origin.get("rpy").split(), (15, 20, -30), strict=True
+        ):
+            self.assertAlmostEqual(float(actual), math.radians(degrees), places=6)
+        self.assertAlmostEqual(float(wrist.find("limit").get("lower")), -math.pi / 2)
+        self.assertEqual(float(wrist.find("limit").get("effort")), 2.5)
+
+    def test_fixed_joint(self):
+        source = (
+            ARM.split('def PhysicsRevoluteJoint "wrist"')[0]
+            + """
+        def PhysicsFixedJoint "wrist" {
+            rel physics:body0 = </mock_arm/forearm>
+            rel physics:body1 = </mock_arm/hand>
+        }
+    }"""
+        )
+        wrist = self.prepare(source).find("joint[@name='wrist']")
+        self.assertEqual(wrist.get("type"), "fixed")
+        self.assertIsNone(wrist.find("limit"))
+
+    def test_single_transform_sample_is_not_a_static_frame(self):
+        source = ARM.replace(
+            ") {}",
+            """)
+        {
+            double3 xformOp:translate.timeSamples = {1: (1, 0, 0)}
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }""",
+            1,
+        )
+        self.prepare(source, error="base.*animated transform")
+        self.assertFalse(self.model.exists())
+
+    def test_rejects_unrepresentable_models_before_creating_output(self):
+        for before, after, reason in (
+            ('upAxis = "Z"', "", "Z up"),
+            ("metersPerUnit = 1", "", "metersPerUnit"),
+            (
+                "PhysicsRevoluteJoint",
+                "PhysicsPrismaticJoint",
+                "elbow.*PhysicsPrismaticJoint",
+            ),
+            ("custom double urdf:limit:effort = 1", "", "elbow.*effort"),
+            ("custom double urdf:limit:velocity = 1", "", "elbow.*velocity"),
+            ("effort = 1", "effort = inf", "elbow.*effort"),
+            ("velocity = 1", "velocity = 0", "elbow.*velocity"),
+            ("float physics:lowerLimit = 0", "", "elbow.*lowerLimit"),
+            ("upperLimit = 183.346494", "upperLimit = -1", "wrist.*unordered"),
+            (
+                "physics:upperLimit = 183.346494",
+                "physics:upperLimit.timeSamples = {1: 20}",
+                "wrist.*non-static",
+            ),
+            (
+                "</mock_arm/hand>",
+                "[</mock_arm/base>, </mock_arm/hand>]",
+                "wrist.*body1",
+            ),
+            ("</mock_arm/hand>", "</elsewhere>", "wrist.*body1"),
+            ("</mock_arm/hand>", "</mock_arm/base>", "loop"),
+            ("</mock_arm/hand>", "</mock_arm/forearm>", "wrist.*multiple parents"),
+            (
+                "</mock_arm/hand>",
+                "</mock_arm/hand>\n float3 physics:localPos1 = (1,0,0)",
+                "wrist.*child frame",
+            ),
+            (
+                "</mock_arm/hand>",
+                "</mock_arm/hand>\n float3 physics:localPos0 = (1,0,0)",
+                "wrist.*zero-pose",
+            ),
+            (
+                "</mock_arm/hand>",
+                "</mock_arm/hand>\n quatf physics:localRot0 = None",
+                "wrist.*localRot0",
+            ),
+            (
+                "</mock_arm/hand>",
+                "</mock_arm/hand>\n custom float newton:velocityLimit = 1",
+                "wrist.*newton:velocityLimit",
+            ),
+            (
+                'def Xform "base"',
+                'def Scope "other" {\n def PhysicsFixedJoint "wrist" {}\n }\n'
+                'def Xform "base"',
+                "wrist.*duplicate",
+            ),
+        ):
+            with self.subTest(reason=reason):
+                self.prepare(ARM.replace(before, after), error=reason)
+                self.assertFalse(self.model.exists())
+
+    def test_check_detects_placeholders_and_source_changes(self):
+        self.prepare()
+        self.prepare(ARM, "--check")
+        exported = self.model.read_text()
+        self.prepare(error="File exists")
+        for field in ("effort", "velocity"):
+            self.model.write_text(
+                exported.replace(f'{field}="1.0"', f'{field}="100000"')
+            )
+            self.prepare(ARM, "--check", error="stale")
+        self.model.write_text(exported)
+        self.prepare(ARM.replace("183.346494", "170"), "--check", error="stale")
+        self.assertEqual(self.model.read_text(), exported)
+
+
+if __name__ == "__main__":
+    unittest.main(argv=sys.argv[:1])

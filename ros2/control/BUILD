@@ -111,12 +111,16 @@ py_test(
     args = [
         "$(rootpath :ros2_control_pkg)",
         "$(rootpath //launcher:joshua_main)",
+        "$(rootpath //tools/model:usd_to_urdf)",
+        "$(rootpath //tools/model:testdata/arm.usda)",
     ],
     data = [
         "testdata/arm.pbtxt",
         "testdata/arm.urdf",
         ":ros2_control_pkg",
         "//launcher:joshua_main",
+        "//tools/model:testdata/arm.usda",
+        "//tools/model:usd_to_urdf",
     ],
     deps = [
         ":mock_timing",

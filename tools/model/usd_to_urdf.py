@@ -1,0 +1,240 @@
+import argparse
+import math
+import tempfile
+import xml.etree.ElementTree as ET
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+
+from pxr import Gf, Tf, Usd, UsdGeom, UsdPhysics
+
+AXES = {"X": "1 0 0", "Y": "0 1 0", "Z": "0 0 1"}
+JOINT_FIELDS = {
+    "physics:body0",
+    "physics:body1",
+    "physics:localPos0",
+    "physics:localPos1",
+    "physics:localRot0",
+    "physics:localRot1",
+    "physics:jointEnabled",
+}
+REVOLUTE_FIELDS = {
+    "physics:axis",
+    "physics:lowerLimit",
+    "physics:upperLimit",
+    "urdf:limit:effort",
+    "urdf:limit:velocity",
+}
+
+
+def require(condition, prim, message):
+    if not condition:
+        raise ValueError(f"{prim.GetPath()}: {message}")
+
+
+def numbers(values):
+    return " ".join(format(v or 0, ".15g") for v in values)
+
+
+def write_limits(element, prim):
+    revolute = UsdPhysics.RevoluteJoint(prim)
+    axis = revolute.GetAxisAttr().Get()
+    require(axis in AXES, prim, f"unsupported axis {axis}")
+    ET.SubElement(element, "axis", xyz=AXES[axis])
+    limits = {}
+    for name in ("lower", "upper", "effort", "velocity"):
+        angular = name in ("lower", "upper")
+        key = f"physics:{name}Limit" if angular else f"urdf:limit:{name}"
+        value = prim.GetAttribute(key).Get()
+        require(
+            isinstance(value, float) and math.isfinite(value),
+            prim,
+            f"missing or invalid {key}",
+        )
+        if not angular:
+            require(value > 0, prim, f"expected positive {key}")
+        limits[name] = math.radians(value) if angular else value
+    require(limits["lower"] < limits["upper"], prim, "unordered position limits")
+    ET.SubElement(element, "limit", {k: str(v) for k, v in limits.items()})
+
+
+def write_origin(element, joint, parent, child, meters):
+    prim = joint.GetPrim()
+    position = Gf.Vec3d(joint.GetLocalPos0Attr().Get())
+    rotation = Gf.Quatd(joint.GetLocalRot0Attr().Get())
+    require(
+        math.isclose(rotation.GetLength(), 1, abs_tol=1e-6), prim, "invalid localRot0"
+    )
+    require(
+        joint.GetLocalPos1Attr().Get() == Gf.Vec3f(0)
+        and joint.GetLocalRot1Attr().Get() == Gf.Quatf.GetIdentity(),
+        prim,
+        "joint must coincide with child frame",
+    )
+    origin = (
+        Gf.Matrix4d().SetRotate(rotation.GetNormalized()).SetTranslateOnly(position)
+    )
+    require(
+        Gf.IsClose(origin * parent, child, 1e-6),
+        prim,
+        "inconsistent zero-pose frames",
+    )
+    rpy = origin.ExtractRotation().Decompose(
+        Gf.Vec3d.ZAxis(), Gf.Vec3d.YAxis(), Gf.Vec3d.XAxis()
+    )
+    xyz = position * meters
+    require(all(map(math.isfinite, xyz)), prim, "invalid translation")
+    ET.SubElement(
+        element,
+        "origin",
+        xyz=numbers(xyz),
+        rpy=numbers(map(math.radians, reversed(rpy))),
+    )
+
+
+def write_joint(robot, prim, links, parents, meters):
+    joint = UsdPhysics.Joint(prim)
+    revolute = prim.IsA(UsdPhysics.RevoluteJoint)
+    require(
+        revolute or prim.IsA(UsdPhysics.FixedJoint),
+        prim,
+        f"unsupported {prim.GetTypeName()}",
+    )
+    require(joint.GetJointEnabledAttr().Get(), prim, "disabled joint")
+    fields = JOINT_FIELDS | REVOLUTE_FIELDS if revolute else JOINT_FIELDS
+    for prop in prim.GetAuthoredProperties():
+        require(prop.GetName() in fields, prim, f"unsupported {prop.GetName()}")
+        if isinstance(prop, Usd.Attribute):
+            require(
+                not prop.GetNumTimeSamples() and not prop.GetConnections(),
+                prim,
+                f"non-static {prop.GetName()}",
+            )
+            require(prop.Get() is not None, prim, f"blocked {prop.GetName()}")
+
+    def body(rel):
+        paths = rel.GetTargets()
+        require(
+            len(paths) == 1 and paths[0] in links,
+            prim,
+            f"{rel.GetName()} must target one robot link",
+        )
+        return paths[0]
+
+    parent, child = body(joint.GetBody0Rel()), body(joint.GetBody1Rel())
+    require(child not in parents, prim, f"multiple parents for {child}")
+    parents[child] = [parent]
+    element = ET.SubElement(
+        robot, "joint", name=prim.GetName(), type="revolute" if revolute else "fixed"
+    )
+    ET.SubElement(element, "parent", link=parent.name)
+    ET.SubElement(element, "child", link=child.name)
+    write_origin(element, joint, links[parent], links[child], meters)
+    if revolute:
+        write_limits(element, prim)
+
+
+def convert(stage):
+    root = stage.GetDefaultPrim()
+    if not root or not root.HasAPI(UsdPhysics.ArticulationRootAPI):
+        raise ValueError("expected a default prim with PhysicsArticulationRootAPI")
+    require(not stage.GetCompositionErrors(), root, "USD composition failed")
+    require(
+        stage.HasAuthoredMetadata("upAxis") and UsdGeom.GetStageUpAxis(stage) == "Z",
+        root,
+        "expected Z up",
+    )
+    meters = UsdGeom.GetStageMetersPerUnit(stage)
+    require(
+        UsdGeom.StageHasAuthoredMetersPerUnit(stage)
+        and math.isfinite(meters)
+        and meters > 0,
+        root,
+        "invalid metersPerUnit",
+    )
+    robot = ET.Element("robot", name=root.GetName(), version="1.0")
+    links = {}
+    joints = {}
+    names = set()
+    cache = UsdGeom.XformCache()
+    for prim in Usd.PrimRange(root):
+        require(not prim.IsInstance(), prim, "instances are unsupported")
+        require(
+            prim == root or not prim.HasAPI(UsdPhysics.ArticulationRootAPI),
+            prim,
+            "nested articulation",
+        )
+        if prim.IsA(UsdPhysics.Joint) or prim.HasRelationship("physics:body0"):
+            require(prim.GetName() not in joints, prim, "duplicate joint name")
+            joints[prim.GetName()] = prim
+            continue
+        xform = UsdGeom.Xformable(prim)
+        if xform:
+            require(not xform.GetTimeSamples(), prim, "animated transform")
+        if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+            require(prim.GetName() not in names, prim, "duplicate link name")
+            enabled = UsdPhysics.RigidBodyAPI(prim).GetRigidBodyEnabledAttr()
+            require(
+                enabled.Get() and not enabled.GetNumTimeSamples(),
+                prim,
+                "disabled or animated link",
+            )
+            names.add(prim.GetName())
+            transform = cache.GetLocalToWorldTransform(prim)
+            require(
+                Gf.IsClose(transform, transform.RemoveScaleShear(), 1e-6)
+                and transform.GetDeterminant() > 0,
+                prim,
+                "non-rigid transform",
+            )
+            links[prim.GetPath()] = transform
+            ET.SubElement(robot, "link", name=prim.GetName())
+
+    parents = {}
+    for joint in joints.values():
+        write_joint(robot, joint, links, parents, meters)
+    try:
+        TopologicalSorter(parents).prepare()
+    except CycleError as error:
+        raise ValueError(f"kinematic loop at {error.args[1][0]}") from error
+    roots = links.keys() - parents.keys()
+    require(
+        joints and len(roots) == 1,
+        root,
+        f"expected a single connected tree, roots {roots}",
+    )
+    ET.indent(robot)
+    return ET.tostring(robot, encoding="unicode") + "\n"
+
+
+def prepare(source, output, check=False):
+    model = convert(Usd.Stage.Open(str(source)))
+    if check:
+        if output.read_text() != model:
+            raise ValueError(f"{output} is stale or differs from {source}")
+        return
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        staged = Path(directory) / "model.urdf"
+        staged.write_text(model)
+        output.hardlink_to(staged)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Prepare a plain URDF 1.0 from a USD Physics articulation"
+    )
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="check an existing export against its source",
+    )
+    args = parser.parse_args()
+    try:
+        prepare(args.source, args.output, args.check)
+    except (OSError, ValueError, Tf.ErrorException) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

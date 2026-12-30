@@ -29,6 +29,9 @@ launcher and ROS 2 nodes never invoke these.
 
 ## Contents
 
+- [model/](model/AGENTS.md) — prepare a plain URDF from an OpenUSD robot
+  offline and check it against the current source before deployment.
+
 - [`teleop/xbox_controller/`](teleop/xbox_controller/README.md) — standalone
   Xbox input library and ROS publisher. Controller input tools live here;
   top-level `utils/` is reserved for shared Joshua software and system utilities.
@@ -86,5 +89,6 @@ launcher and ROS 2 nodes never invoke these.
 
 ## Directory navigation
 
+- [Offline robot models](model/AGENTS.md)
 - [mcp/](mcp/AGENTS.md)
 - [Xbox controller development contract](teleop/xbox_controller/AGENTS.md)

@@ -31,6 +31,26 @@ Use the exact upstream revision and its license terms for the component in use.
 - SOEM (Simple Open EtherCAT Master) v2.0.0: GPLv3 or commercial license — https://github.com/OpenEtherCATsociety/SOEM/tree/v2.0.0
 - SOES (Simple Open EtherCAT Slave): GPLv2 with upstream linking exception — https://github.com/OpenEtherCATsociety/SOES/tree/6ef7b9415e936c061ad30626ca00004bdde2ac62
 
+## OpenUSD model preparation
+
+The optional [offline tool](tools/model/AGENTS.md) uses the unmodified
+[usd-core 26.11 wheels](https://pypi.org/project/usd-core/26.11/) for CPython
+3.12 on Linux x86-64 and AArch64. The [lock](tools/model/requirements.lock)
+pins both hashes. OpenUSD uses the [Tomorrow Open Source Technology License
+1.0](https://github.com/PixarAnimationStudios/OpenUSD/blob/v26.11/LICENSE.txt).
+Both wheels include [oneTBB 2021.12.0](https://github.com/uxlfoundation/oneTBB/blob/v2021.12.0/LICENSE.txt)
+under Apache-2.0. Bazel fetches the wheel for development. The repository
+and control Debian package do not bundle these libraries.
+
+For redistribution of a tool environment, include the applicable license
+texts, the wheel's third-party notices and any upstream NOTICE material.
+Preserve attribution, identify changes and observe the OpenUSD trademark
+terms. Verify the exact Python runtime and base image separately before
+redistribution. The [mock arm](tools/model/testdata/arm.usda) is original
+Joshua fixture data under Apache-2.0. Review the rights to each other input
+model and its referenced assets before distributing derived files.
+No NVIDIA exporter code, Kit runtime or NVIDIA assets are included.
+
 ## SOEM
 
 Joshua uses the SOEM C library for EtherCAT communication through the `@soem`
