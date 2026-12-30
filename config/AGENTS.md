@@ -506,6 +506,9 @@ mapped bus, even through a serial alias. Several joints can share one board.
   the servo ID. Leave legacy comm, actuator type and node source policy unset.
   Both command and feedback expose absolute revolute position in radians.
   Native move speed is a device setting, never a velocity command interface.
+- For both legacy and coordinated STS3215 actuators, `idle_position` is a
+  finite calibration value in the hardware range of 0–4095 ticks. It can
+  fall outside the operational range. Omission retains zero ticks.
 - Supply strictly increasing operational limits in whole ticks from 0 to
   4095. Both physical limits zero means unspecified. If supplied they must
   contain the operational range. The [shared motor conversion](../robot/action/motors/drivers/sts3215_units.h)

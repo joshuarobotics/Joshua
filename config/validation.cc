@@ -359,6 +359,14 @@ absl::StatusOr<std::vector<Connection>> ResolveConnections(
   return connections;
 }
 
+absl::Status ValidateSts3215IdlePosition(const robot::action::Actuator& actuator) {
+  if (!robot::action::IsSts3215SingleTurnPosition(actuator.sts3215_config().idle_position()))
+    return absl::InvalidArgumentError(
+        "Actuator " + actuator.actuator_name() +
+        " requires a finite sts3215_config.idle_position in [0, 4095] ticks");
+  return absl::OkStatus();
+}
+
 absl::Status ValidateControlJoint(const Robot& robot, const robot::action::Actuator& joint) {
   const auto& name = joint.actuator_name();
   ABSL_ASSIGN_OR_RETURN(const auto binding,
@@ -371,6 +379,7 @@ absl::Status ValidateControlJoint(const Robot& robot, const robot::action::Actua
       joint.has_control_policy())
     return absl::InvalidArgumentError(
         "Joint " + name + " requires a board-bound STS3215 position actuator without node policy");
+  ABSL_RETURN_IF_ERROR(ValidateSts3215IdlePosition(joint));
   const auto& sts = joint.sts3215_config();
   if (sts.servo_id() && sts.servo_id() != binding.channel->servo_bus().servo_id())
     return absl::InvalidArgumentError("Mismatched servo_id for joint " + name);
@@ -858,6 +867,8 @@ absl::Status ValidateConfig(const config::Config& config) {
   }
   for (const auto& action : robot.actions().single_actions()) {
     const auto& actuator = action.actuator();
+    if (actuator.motor_type() == robot::action::MOTOR_STS3215)
+      ABSL_RETURN_IF_ERROR(ValidateSts3215IdlePosition(actuator));
     const auto& sts = actuator.sts3215_config();
     if (sts.hold_position_on_enable()) {
       ABSL_ASSIGN_OR_RETURN(

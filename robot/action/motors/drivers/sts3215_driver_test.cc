@@ -158,6 +158,21 @@ TEST(Sts3215DriverTest, SetTorqueZeroDisablesChannel) {
   EXPECT_EQ(channel->enable_calls_, 0);
 }
 
+TEST(Sts3215DriverTest, RejectsInvalidIdlePositionsBeforeAnyTargetWrite) {
+  auto channel = std::make_shared<RecordingChannel>();
+  auto actuator = MakeServoActuator();
+  for (float idle : {-1.0f,
+                     4096.0f,
+                     std::numeric_limits<float>::quiet_NaN(),
+                     std::numeric_limits<float>::infinity()}) {
+    actuator.mutable_sts3215_config()->set_idle_position(idle);
+    Sts3215Driver driver(channel, actuator);
+    EXPECT_FALSE(driver.Init().ok());
+    EXPECT_FALSE(driver.SetIdlePosition().ok());
+    EXPECT_EQ(channel->set_target_calls_, 0);
+  }
+}
+
 TEST(Sts3215DriverTest, SetIdlePositionBypassesOperationalLimits) {
   auto channel = std::make_shared<RecordingChannel>();
   Sts3215Driver driver(channel, MakeServoActuator());

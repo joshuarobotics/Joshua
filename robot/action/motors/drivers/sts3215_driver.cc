@@ -29,6 +29,8 @@ absl::Status Sts3215Driver::Init() {
     return absl::Status(absl::StatusCode::kInvalidArgument,
                         "STS3215 driver requires a board channel");
   }
+  if (!IsSts3215SingleTurnPosition(idle_position_))
+    return absl::InvalidArgumentError("Invalid STS3215 idle_position");
   // Best-effort staging preserves construction on channels that reject targets
   // until torque is enabled. Init must not enable torque; explicit commands
   // still return channel errors to their caller.
@@ -151,6 +153,8 @@ absl::Status Sts3215Driver::SetMiddlePosition() {
 }
 
 absl::Status Sts3215Driver::SetIdlePosition() {
+  if (!IsSts3215SingleTurnPosition(idle_position_))
+    return absl::InvalidArgumentError("Invalid STS3215 idle_position");
   // Bypasses the operational-limit check in SetPosition(): idle_position is
   // a calibration value that may legitimately sit just outside the
   // teleop-safe operational range (matches the pre-board-layer driver,
