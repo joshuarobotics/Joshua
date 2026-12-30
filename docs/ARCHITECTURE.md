@@ -115,46 +115,48 @@ for cancellation, rollback, clocks and the uninterruptible-camera process fallba
 The normative topology and qualification rules live in
 [robot/AGENTS.md](../robot/AGENTS.md#hardware-topology-and-latency-budgets).
 
-## Native control decision
+## Component integration with ros2_control
 
-Joshua P0 targets one native control loop for a robot. ROS 2 remains the
-application interface for commands, observation and monitoring. Maintaining a
-second execution backend would duplicate integration and timing tests before
-the first physical reference configuration is qualified. Revisit
-`ros2_control` when a concrete controller, vendor plugin or deployment
-requires it. Keep device protocols and policy adapters independent of that
-choice.
+Joshua's initial control backend is designed around `ros2_control`. The goal
+is to let teams add or replace a hardware component without rewriting their
+controller. Joshua owns component selection, compatibility checks and
+qualification. Reusing Controller Manager keeps scheduling and controller
+switching out of the device drivers.
 
-This decision sets design constraints for new work. Existing presets retain
-their execution paths. The [supported components guide](SUPPORTED_COMPONENTS.md)
-records implementation limits. The [P0 epic](https://github.com/joshuarobotics/Joshua/issues/215)
-tracks delivery and qualification.
+This is a design decision for new integrations. Existing presets keep their
+current execution paths. See [supported components](SUPPORTED_COMPONENTS.md)
+for implemented capabilities and [epic #215](https://github.com/joshuarobotics/Joshua/issues/215)
+for outstanding work.
 
-### Ownership within a cycle
+### Ownership at the hardware boundary
 
-The proposed cycle has three stages. These boundaries let a reviewer identify
-where a missed observation or a failed command must be handled.
+| Responsibility | Owner |
+| --- | --- |
+| Robot setup | Joshua validates the protobuf configuration before opening devices. Derive ROS hardware declarations from the same mapping and check them against the robot description. |
+| Process lifecycle | The [launcher](../launcher/AGENTS.md) supervises processes, readiness, rollback and shutdown. |
+| Control cycle | Controller Manager schedules reads, controller updates and writes. Resource Manager loads plugins and arbitrates command interfaces. |
+| Device access | A Joshua adapter delegates to [board sessions](../robot/board/AGENTS.md), or a vendor plugin owns the connection directly. Choose one owner per physical bus. |
+| Policy execution | Joshua owns observation order, freshness, inference and action limits. The controller submits validated commands through claimed interfaces. |
 
-| Stage | Owner and responsibility | Failure boundary |
-| --- | --- | --- |
-| Read | Board coordinators and sensor owners supply a timestamped snapshot. Preserve sample age and clock domain. | Reject stale or incomplete required inputs before updating the controller. |
-| Update | The runtime schedules one update from the snapshot. The policy adapter owns model transforms. | Reject invalid or late results before dispatch. Never replay a stale target implicitly. |
-| Write | A single command owner stages validated targets and dispatches through existing board sessions. | Report partial writes per resource. A bus error can leave the physical state unknown. |
+For example, a Feetech chain can expose several joints through one Joshua
+`SystemInterface`. Each joint maps to a channel on the shared board. If a
+vendor plugin owns a DYNAMIXEL adapter, Joshua must not also start a driver
+on that port, even under a different device alias. A controller's claim on
+a joint cannot detect a second process opening the same serial device.
 
-The [launcher](../launcher/AGENTS.md) supervises processes. A controller does
-not open a second connection to a board or take over process supervision.
-Use [RobotTime](ROBOT_TIME.md) for the configured robot clock. Physical
-timeouts must still advance when simulation pauses. A software stop request
-alone provides no evidence of physical stopping.
+Keep protocol code independent of ROS plugins. Camera and audio publishers
+can retain their existing acquisition paths. Preserve sample timestamps and
+[clock domains](ROBOT_TIME.md) across the adapter. Physical timeouts must
+advance even while simulation is paused. A controller deactivation or a
+failed write cannot establish whether a device stopped.
 
 ### Reviewing a change
 
-Reference the stable work ID and the [tracking epic](https://github.com/joshuarobotics/Joshua/issues/215)
-in each implementation PR. Close only the corresponding work issue. Describe
-any change to ownership, timing, failure handling or configuration compatibility
-in the affected directory contract. Attach reproducible test results and
-identify remaining gaps. Record physical evidence in the
-[hardware catalog](hardware_catalog/AGENTS.md). Keep work status in the epic.
+Reference the stable work ID and #215 in each implementation PR. Close only
+the corresponding work issue. Document changes to resource ownership,
+timing, failure handling and compatibility in the affected directory contract.
+Keep delivery status in the epic and record physical test evidence in the
+[hardware catalog](hardware_catalog/AGENTS.md).
 
 ## Related documentation
 
