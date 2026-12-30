@@ -229,6 +229,7 @@ void BoardSystem::ResetClaims() {
     joint.claimed = false;
     joint.starting = false;
     joint.stop_writes_remaining = 0;
+    joint.awaiting_release = false;
   }
   active_ = false;
   pending_interval_us_.reset();
@@ -237,9 +238,11 @@ void BoardSystem::ResetClaims() {
 
 CallbackReturn BoardSystem::on_deactivate(const rclcpp_lifecycle::State&) {
   std::lock_guard lock(session_mutex_);
+  if (!group_) return CallbackReturn::ERROR;
+  auto status = CheckStopCompletion();
   ResetClaims();
-  if (!group_ || !Check(group_->Disarm())) return CallbackReturn::ERROR;
-  return CallbackReturn::SUCCESS;
+  status.Update(group_->Disarm());
+  return Check(status) ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
 }
 
 CallbackReturn BoardSystem::Release() {
@@ -260,9 +263,22 @@ CallbackReturn BoardSystem::on_error(const rclcpp_lifecycle::State&) {
   return Release();
 }
 
-bool BoardSystem::CanStart() const {
+bool BoardSystem::CanStart(const std::vector<std::string>& stop) const {
+  for (const auto& joint : joints_) {
+    if (joint.awaiting_release && std::find(stop.begin(), stop.end(), joint.key) == stop.end())
+      return false;
+  }
   return active_ && (!session_ || !session_->fault) &&
          (group_->state() == State::kInactive || group_->state() == State::kActive);
+}
+
+absl::Status BoardSystem::CheckStopCompletion() {
+  if (group_->state() != State::kInactive) return absl::OkStatus();
+  for (const auto& joint : joints_) {
+    if (joint.awaiting_release)
+      return group_->Inhibit(absl::FailedPreconditionError("Controller stop did not complete"));
+  }
+  return absl::OkStatus();
 }
 
 return_type BoardSystem::prepare_command_mode_switch(const std::vector<std::string>& start,
@@ -275,17 +291,14 @@ return_type BoardSystem::prepare_command_mode_switch(const std::vector<std::stri
     if (count > 1) return return_type::ERROR;
     starting |= count == 1;
   }
-  if (starting && !CanStart()) return return_type::ERROR;
+  if (starting && !CanStart(stop)) return return_type::ERROR;
   const auto sequence = session_ ? session_->PrepareSwitch() : 0;
   if (starting) prepared_start_ = sequence;
   for (auto& joint : joints_) {
     joint.starting = std::find(start.begin(), start.end(), joint.key) != start.end();
-    joint.stop_writes_remaining = 0;
-    if (joint.claimed && std::find(stop.begin(), stop.end(), joint.key) != stop.end()) {
-      double command;
-      get_command(joint.command, command, true);
-      joint.stop_writes_remaining = std::isnan(command) ? 1 : 2;
-    }
+    const bool stopping =
+        joint.claimed && std::find(stop.begin(), stop.end(), joint.key) != stop.end();
+    joint.stop_writes_remaining = stopping ? 2 : 0;
   }
   return return_type::OK;
 }
@@ -302,8 +315,8 @@ return_type BoardSystem::perform_command_mode_switch(const std::vector<std::stri
     starting |= count != 0;
     matches &= count == joint.starting;
   }
-  if (starting &&
-      (!matches || !prepared || !CanStart() || (session_ && !session_->BeginStart(*prepared)))) {
+  if (starting && (!matches || !prepared || !CanStart(stop) ||
+                   (session_ && !session_->BeginStart(*prepared)))) {
     Check(absl::FailedPreconditionError("Controller start has no matching active preparation"));
     return return_type::ERROR;
   }
@@ -314,6 +327,7 @@ return_type BoardSystem::perform_command_mode_switch(const std::vector<std::stri
     const bool claim = starting && joint.starting;
     if (claim || std::find(stop.begin(), stop.end(), joint.key) != stop.end()) {
       joint.claimed = claim;
+      joint.awaiting_release = false;
       changed = true;
     }
     complete &= joint.claimed;
@@ -346,10 +360,8 @@ return_type BoardSystem::write(const rclcpp::Time&, const rclcpp::Duration&) {
   std::lock_guard lock(session_mutex_);
   if (!CheckSession()) return return_type::ERROR;
   if (group_->state() == State::kInactive) {
-    if (std::all_of(
-            joints_.begin(), joints_.end(), [](const Joint& joint) { return joint.claimed; }))
-      return FinishCycle(
-          group_->Inhibit(absl::FailedPreconditionError("Controller stop did not complete")));
+    const auto status = CheckStopCompletion();
+    if (!status.ok()) return FinishCycle(status);
     pending_interval_us_.reset();
     return return_type::OK;
   }
@@ -371,7 +383,11 @@ return_type BoardSystem::write(const rclcpp::Time&, const rclcpp::Duration&) {
   }
   if (received) {
     ClearCommands();
-    if (missing && expected_stop) return FinishCycle(group_->Disarm());
+    if (missing && expected_stop) {
+      for (std::size_t i = 0; i < joints_.size(); ++i)
+        joints_[i].awaiting_release = std::isnan(targets_[i]);
+      return FinishCycle(group_->Disarm());
+    }
     return FinishCycle(group_->Write(targets_));
   }
   return FinishCycle(absl::OkStatus());

@@ -400,6 +400,12 @@ class ControlLaunchTest(unittest.TestCase):
         self.assertEqual(report["missed_deadlines"], 1)
         self.assertIsNone(report["absolute_start_jitter_us"])
 
+    def test_timing_without_update_rate_reports_missing_diagnostics(self):
+        report = mock_timing_report({2: (10000, 10)}, {}, "")
+        self.assertIn("update_rate", report["error"])
+        self.assertEqual(report["samples"], 1)
+        self.assertNotIn("missed_deadlines", report)
+
     def test_mock_cycle_timing(self):
         states = self.observe_states()
         diagnostics = {}
@@ -444,6 +450,7 @@ class ControlLaunchTest(unittest.TestCase):
         report = self.print_timing(samples, diagnostics)
         output = self.log.read_text()
         self.assertIsNotNone(report, output)
+        self.assertNotIn("error", report, output)
         self.assertFalse(report["terminal_fault"], output)
         self.assertEqual(len(samples), 200, output)
         self.assertEqual(len(report["manager"]), 5, output)

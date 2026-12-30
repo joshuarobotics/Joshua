@@ -146,13 +146,19 @@ command mode switch covering all position interfaces on the active board
 arms the group. The standard Controller Manager performs this switch.
 Direct Resource Manager clients must claim the handles and prepare each
 start before performing it. Both calls must specify the same set of local
-starts within one activation. Two starts for the same interface are rejected
-before arming, including in a best-effort switch. A restart can stop and
+starts within one activation. Keep hardware lifecycle changes outside
+the entire prepare/perform sequence. Perform the stop before returning a
+command handle. Returning the loan alone leaves the adapter unaware of
+the release and a staged target can still be sent.
+
+Two starts for the same interface are rejected before arming, including
+in a best-effort switch. A restart can stop and
 start the same interface once. A physical STS3215 uses measured hold with
 `move_speed` in 1–32767 regardless of the legacy torque-enable option.
 
 A switch on any of the board's joints clears the entire pending batch.
-Losing a claim disarms the group, including on controller update failure.
+A stop that releases a claim disarms the group, including on controller
+update failure with the generated controller.
 Check actual ownership with `list_hardware_interfaces`. After a controller
 error, `list_controllers` can still list old claims. To resume, explicitly
 start the controller and supply a fresh batch. All unset (NaN) values
@@ -163,17 +169,25 @@ commands and releases the session on lifecycle error. Follow the
 [group recovery rules](../robot/action/AGENTS.md#coordinated-position-control).
 A hardware restart requires a new controller switch.
 
+The generated configuration has no fallback controllers. Avoid custom
+fallback chains on Joshua boards. If a fallback switch is rejected,
+Jazzy can return all command handles without delivering the stop to the
+adapter, leaving the group armed even when no controller holds a claim.
+
 Controller Manager can perform a mode switch on a service thread during
 a read or write. Each adapter serializes these callbacks with activation,
 deactivation and cleanup under its own mutex. A switch can wait for
 synchronous I/O, and measured enable can delay the next cycle.
 Jazzy can skip a stopping controller's update before performing the
-switch. If a command was already staged when the stop was prepared,
-the current batch can finish before the controller skips its next update.
-For that next update only, if the missing commands in a partial batch
-all belong to stopping interfaces, the adapter discards the batch and
-disarms immediately. If the switch has not released the claims by the
-next write, the adapter latches the failed stop in the position group
+switch. One complete batch can finish during stop preparation, even
+when the controller stages its command just after preparation. On the
+first write or the write immediately after that complete batch, the
+adapter discards a partial batch and disarms if every missing command
+belongs to a stopping interface. An empty write ends this allowance.
+The switch must release the missing joints before the next write or
+hardware deactivation. Switching other joints cannot satisfy that
+requirement or rearm the group. If the stop remains incomplete,
+the adapter latches the failure in the position group
 and reports an error. Releasing and reclaiming interfaces or cycling
 hardware activation cannot clear it. Clean up the session, reconfigure,
 activate, then explicitly switch the controller and send a fresh command.
@@ -225,7 +239,9 @@ docker compose run --rm build-control-u24-x86 bazel test \
 [The test](control/launch_test.py) records 200 distinct cycles after mock
 feedback reflects the target. Controller Manager supplies the rate and
 phase summaries on `/diagnostics`. Those summaries have their own sampling
-window. On mock boards, three scalars on the existing
+window. If samples arrive without a rate or terminal fault record, the
+test reports the sample count and missing rate before failing.
+On mock boards, three scalars on the existing
 `/controller_manager/introspection_data/full` stream supply cycle count,
 read start interval and read entry to write completion duration. They use
 `std::chrono::steady_clock` for local profiling across clock jumps and

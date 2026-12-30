@@ -118,6 +118,13 @@ class BoardSystemTest : public testing::Test {
     return result == return_type::OK ? board.perform_command_mode_switch(keys, {}) : result;
   }
 
+  void ActivateMock() {
+    ASSERT_NO_FATAL_FAILURE(Initialize());
+    ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
+    ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+    ASSERT_EQ(Start(system, claims), return_type::OK);
+  }
+
   void ActivateFeetech(uint8_t elbow_return_level = 1) {
     ASSERT_NO_FATAL_FAILURE(ConfigureFeetech(elbow_return_level));
     wire->Hold(12, 1024, 100);
@@ -433,11 +440,23 @@ TEST_F(BoardSystemTest, StopPreparedAfterUpdateAppliesToTheNextPartialBatch) {
   EXPECT_EQ(wire->written_.back(), ft::BuildWritePacket(12, ft::kRegTorqueEnable, {0}));
 }
 
+TEST_F(BoardSystemTest, StopPreparedDuringUpdateAllowsTheInFlightBatchToFinish) {
+  ASSERT_NO_FATAL_FAILURE(ActivateMock());
+  ASSERT_TRUE(commands[0]->set_value(0.5));
+  ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
+  ASSERT_TRUE(commands[1]->set_value(1.25));
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  EXPECT_NEAR(states[1]->get_optional().value(), 1.25, 1e-6);
+  ASSERT_TRUE(commands[0]->set_value(0.6));
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.perform_command_mode_switch({}, {claims[1]}), return_type::OK);
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  EXPECT_NEAR(states[0]->get_optional().value(), 0.5, 1e-6);
+}
+
 TEST_F(BoardSystemTest, StopAllowanceExpiresAfterTheNextControllerUpdate) {
-  ASSERT_NO_FATAL_FAILURE(Initialize());
-  ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
-  ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
-  ASSERT_EQ(Start(system, claims), return_type::OK);
+  ASSERT_NO_FATAL_FAILURE(ActivateMock());
   Command(0.5, 1.25);
   ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
   ASSERT_EQ(system.write(time, period), return_type::OK);
@@ -476,11 +495,55 @@ TEST_F(BoardSystemTest, AbandonedStopAfterDisarmRejectsCommandsUntilRecovery) {
   EXPECT_EQ(wire->written_.size(), before);
 }
 
+TEST_F(BoardSystemTest, UnrelatedRestartCannotRearmAfterAnAbandonedStop) {
+  ASSERT_NO_FATAL_FAILURE(ActivateFeetech());
+  ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
+  ASSERT_TRUE(commands[0]->set_value(0.5));
+  wire->Reply(11);
+  wire->Reply(12);
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  Positions();
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  const auto before = wire->written_.size();
+  EXPECT_EQ(system.prepare_command_mode_switch({claims[0]}, {claims[0]}), return_type::ERROR);
+  EXPECT_EQ(system.perform_command_mode_switch({claims[0]}, {claims[0]}), return_type::ERROR);
+  EXPECT_EQ(system.write(time, period), return_type::ERROR);
+  EXPECT_EQ(wire->written_.size(), before);
+}
+
+TEST_F(BoardSystemTest, StoppingAnotherJointCannotHideAnAbandonedStop) {
+  ASSERT_NO_FATAL_FAILURE(ActivateMock());
+  ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
+  ASSERT_TRUE(commands[0]->set_value(0.5));
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.perform_command_mode_switch({}, {claims[0]}), return_type::OK);
+  EXPECT_EQ(system.write(time, period), return_type::ERROR);
+  EXPECT_EQ(Start(system, {claims[0]}), return_type::ERROR);
+}
+
+TEST_F(BoardSystemTest, DeactivationBeforeTheNextWriteCannotClearAnAbandonedStop) {
+  ASSERT_NO_FATAL_FAILURE(ActivateMock());
+  ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
+  ASSERT_TRUE(commands[0]->set_value(0.5));
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  EXPECT_EQ(system.on_deactivate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+}
+
+TEST_F(BoardSystemTest, MatchingRestartCanCompleteAPendingStop) {
+  ASSERT_NO_FATAL_FAILURE(ActivateMock());
+  ASSERT_EQ(system.prepare_command_mode_switch({claims[1]}, {claims[1]}), return_type::OK);
+  ASSERT_TRUE(commands[0]->set_value(0.5));
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.perform_command_mode_switch({claims[1]}, {claims[1]}), return_type::OK);
+  Command(0.6, 1.25);
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  EXPECT_NEAR(states[1]->get_optional().value(), 1.25, 1e-6);
+}
+
 TEST_F(BoardSystemTest, AbandonedStopFaultRequiresExplicitRecovery) {
-  ASSERT_NO_FATAL_FAILURE(Initialize());
-  ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
-  ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
-  ASSERT_EQ(Start(system, claims), return_type::OK);
+  ASSERT_NO_FATAL_FAILURE(ActivateMock());
   ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
   ASSERT_TRUE(commands[0]->set_value(0.5));
   ASSERT_EQ(system.write(time, period), return_type::OK);

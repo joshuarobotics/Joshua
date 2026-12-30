@@ -17,10 +17,16 @@ def mock_timing_report(samples, diagnostics, log):
             interval = None
         samples[int(cycle)] = (interval, float(duration))
     elif samples:
-        rate = diagnostics["update_rate"]
+        rate = diagnostics.get("update_rate")
     else:
         return None
-    report = cycle_report(1e6 / float(rate), list(samples.values()))
+    if rate is None:
+        report = {
+            "error": "Missing Controller Manager update_rate in /diagnostics",
+            "samples": len(samples),
+        }
+    else:
+        report = cycle_report(1e6 / float(rate), list(samples.values()))
     report.update(
         workload="arm.pbtxt, one mock board, two held position commands",
         clock="steady_clock",

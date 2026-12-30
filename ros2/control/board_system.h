@@ -47,6 +47,7 @@ class BoardSystem final : public hardware_interface::SystemInterface {
     bool claimed = false;
     bool starting = false;
     unsigned stop_writes_remaining = 0;
+    bool awaiting_release = false;
   };
 
   absl::Status Initialize();
@@ -55,7 +56,8 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   void ResetClaims();
   bool Check(const absl::Status& status);
   bool CheckSession();
-  bool CanStart() const;
+  bool CanStart(const std::vector<std::string>& stop) const;
+  absl::Status CheckStopCompletion();
   hardware_interface::return_type FinishCycle(const absl::Status& status);
   hardware_interface::CallbackReturn Release();
 
