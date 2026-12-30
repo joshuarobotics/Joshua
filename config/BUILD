@@ -21,8 +21,9 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//config/proto:config_cc_proto",
+        "//robot/action/motors/drivers:sts3215_units",
         "//robot/board/factory:board_resolver",
-        "//robot/board/feetech_bus:feetech_protocol",
+        "//robot/board/feetech_bus:feetech_bus_config",
         "//robot/board/joshua_wire:coordinator_policy",
         "//robot/board/peripheral:board_resources",
         "//robot/board/pin:pin_resource",

@@ -1,11 +1,18 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 cc_library(
+    name = "sts3215_units",
+    hdrs = ["sts3215_units.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "sts3215_driver",
     srcs = ["sts3215_driver.cc"],
     hdrs = ["sts3215_driver.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":sts3215_units",
         "//config/proto:robot_cc_proto",
         "//robot/action/interfaces:actuator_interface",
         "//robot/board/interfaces:board_interfaces",
@@ -20,6 +27,7 @@ cc_test(
     srcs = ["sts3215_driver_test.cc"],
     deps = [
         ":sts3215_driver",
+        ":sts3215_units",
         "//config/proto:robot_cc_proto",
         "//robot/action/proto:action_packet_cc_proto",
         "//robot/board/interfaces:board_interfaces",

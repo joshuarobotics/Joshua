@@ -12,8 +12,9 @@
 
 #include "absl/strings/str_cat.h"
 #include "re2/re2.h"
+#include "robot/action/motors/drivers/sts3215_units.h"
 #include "robot/board/factory/board_resolver.h"
-#include "robot/board/feetech_bus/feetech_protocol.h"
+#include "robot/board/feetech_bus/feetech_bus_config.h"
 #include "robot/board/joshua_wire/coordinator_policy.h"
 #include "robot/board/peripheral/board_resources.h"
 #include "robot/board/pin/pin_resource.h"
@@ -354,6 +355,14 @@ absl::StatusOr<std::vector<Connection>> ResolveConnections(
     }
   }
   return connections;
+}
+
+absl::Status ValidateSts3215IdlePosition(const robot::action::Actuator& actuator) {
+  if (!robot::action::IsSts3215SingleTurnPosition(actuator.sts3215_config().idle_position()))
+    return absl::InvalidArgumentError(
+        "Actuator " + actuator.actuator_name() +
+        " requires a finite sts3215_config.idle_position in [0, 4095] ticks");
+  return absl::OkStatus();
 }
 
 absl::Status ValidateSerialConnections(const std::vector<Connection>& connections) {
@@ -739,15 +748,8 @@ absl::Status ValidateConfig(const config::Config& config) {
       return absl::InvalidArgumentError("host_gpio_config requires HOST_GPIO");
     }
     if (board.board_type() == robot::board::FEETECH_BUS) {
-      for (const auto& channel : board.channels()) {
-        if (!robot::board::feetech::IsValidServoId(channel.servo_bus().servo_id()))
-          return absl::InvalidArgumentError(
-              absl::StrCat("Feetech board '",
-                           board.name(),
-                           "' channel ",
-                           channel.index(),
-                           " requires servo_bus.servo_id in [1, 253]"));
-      }
+      for (const auto& channel : board.channels())
+        ABSL_RETURN_IF_ERROR(robot::board::ValidateFeetechServoConfig(board, channel));
     }
     ABSL_RETURN_IF_ERROR(robot::board::ValidateWatchdogPolicy(board));
     if (board.has_joshua_wire_host_policy()) {
@@ -766,6 +768,8 @@ absl::Status ValidateConfig(const config::Config& config) {
   }
   for (const auto& action : robot.actions().single_actions()) {
     const auto& actuator = action.actuator();
+    if (actuator.motor_type() == robot::action::MOTOR_STS3215)
+      ABSL_RETURN_IF_ERROR(ValidateSts3215IdlePosition(actuator));
     const auto& sts = actuator.sts3215_config();
     if (sts.hold_position_on_enable()) {
       ABSL_ASSIGN_OR_RETURN(

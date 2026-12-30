@@ -135,6 +135,45 @@ TEST(ValidationTest, FeetechServoIdsMustFitAnIndividualWireAddress) {
   }
 }
 
+TEST(ValidationTest, Sts3215IdleCalibrationUsesTheHardwareRange) {
+  auto cfg = MakeConfig();
+  auto* robot = cfg.mutable_robot();
+  robot->clear_perceptions();
+  auto* action = robot->mutable_actions()->add_single_actions();
+  action->set_action_type(robot::action::ACTUATOR);
+  action->mutable_node()->set_node_type(ros2::node::ACTUATOR_SUBSCRIBER);
+  auto* actuator = action->mutable_actuator();
+  actuator->set_motor_type(robot::action::MOTOR_STS3215);
+  actuator->set_board_name("bus");
+  actuator->set_channel(1);
+  actuator->set_operational_lower_limit(858);
+  actuator->set_operational_upper_limit(2048);
+  auto* sts = actuator->mutable_sts3215_config();
+  for (float idle : {0.0f, 847.0f, 1024.0f, 4095.0f}) {
+    sts->set_idle_position(idle);
+    EXPECT_TRUE(ValidateConfig(cfg).ok()) << idle;
+  }
+  for (float idle : {-1.0f,
+                     4096.0f,
+                     std::numeric_limits<float>::quiet_NaN(),
+                     std::numeric_limits<float>::infinity(),
+                     -std::numeric_limits<float>::infinity()}) {
+    sts->set_idle_position(idle);
+    const auto status = ValidateConfig(cfg);
+    EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument) << idle;
+    EXPECT_NE(status.message().find("idle_position"), std::string::npos);
+  }
+}
+
+TEST(ValidationTest, FeetechMoveTimeMustFitTheWireRegister) {
+  auto cfg = MakeConfig();
+  auto* servo = cfg.mutable_robot()->mutable_boards(0)->mutable_channels(0)->mutable_servo_bus();
+  for (uint32_t ms : {0u, 65535u, 65536u, UINT32_MAX}) {
+    servo->set_move_time_ms(ms);
+    EXPECT_EQ(ValidateConfig(cfg).ok(), ms <= 65535) << ms;
+  }
+}
+
 TEST(ValidationTest, ValidatesNamedReplayOnlyWhenConfigured) {
   Config config;
   auto* policy = config.mutable_ai()->mutable_action_policy();
