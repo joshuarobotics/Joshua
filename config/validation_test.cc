@@ -46,6 +46,199 @@ config::Config MakeConfig() {
   return config;
 }
 
+Config ControlledArm() {
+  auto cfg = MakeConfig();
+  auto& robot = *cfg.mutable_robot();
+  robot.clear_perceptions();
+  auto* control = robot.mutable_joint_control();
+  control->set_update_rate_hz(100);
+  auto* joint = control->add_joints();
+  joint->set_actuator_name("elbow");
+  joint->set_board_name("bus");
+  joint->set_channel(1);
+  joint->set_motor_type(robot::action::MOTOR_STS3215);
+  joint->set_operational_upper_limit(2048);
+  joint->mutable_sts3215_config()->set_move_speed(100);
+  return cfg;
+}
+
+TEST(ValidationTest, JointControlIsOptInAndRequiresAValidRateAndBindings) {
+  auto cfg = ControlledArm();
+  auto& control = *cfg.mutable_robot()->mutable_joint_control();
+  for (uint32_t rate : {0u, 1u, 1000u, 1001u, UINT32_MAX}) {
+    control.set_update_rate_hz(rate);
+    EXPECT_EQ(ValidateConfig(cfg).ok(), rate == 1 || rate == 1000) << rate;
+  }
+  control.set_update_rate_hz(100);
+  control.clear_joints();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  cfg.mutable_robot()->clear_joint_control();
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  EXPECT_FALSE(ValidateConfig(cfg, PhysicalLayout{}).ok());
+}
+
+TEST(ValidationTest, JointControlValidatesModelNamesTypesAndRadianLimitsWithoutMutation) {
+  const auto cfg = ControlledArm();
+  const auto original = cfg.SerializeAsString();
+  PhysicalLayout model;
+  auto& link = *model.add_links();
+  link.set_joint_type(KinematicLink::REVOLUTE);
+  link.set_upper_limit(3.141592653589793);
+  link.set_name("unknown");
+  EXPECT_FALSE(ValidateConfig(cfg, model).ok());
+  link.set_name("elbow");
+  ASSERT_TRUE(ValidateConfig(cfg, model).ok()) << ValidateConfig(cfg, model);
+  for (auto type : {KinematicLink::FIXED, KinematicLink::PRISMATIC, KinematicLink::JOINT_INVALID}) {
+    link.set_joint_type(type);
+    EXPECT_FALSE(ValidateConfig(cfg, model).ok());
+  }
+  link.set_joint_type(KinematicLink::REVOLUTE);
+  link.set_lower_limit(0.01);
+  EXPECT_FALSE(ValidateConfig(cfg, model).ok());
+  link.set_lower_limit(0);
+  for (double limit :
+       {3.14, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+    link.set_upper_limit(limit);
+    EXPECT_FALSE(ValidateConfig(cfg, model).ok());
+  }
+  link.set_upper_limit(3.15);
+  *model.add_links() = link;
+  EXPECT_FALSE(ValidateConfig(cfg, model).ok());
+  EXPECT_EQ(cfg.SerializeAsString(), original);
+}
+
+TEST(ValidationTest, JointControlChecksSupportedPositionBindings) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto& joint = *robot.mutable_joint_control()->mutable_joints(0);
+  auto& board = *robot.mutable_boards(0);
+  for (float end : {0.0f, 0.5f, 4095.0f, 4096.0f, std::numeric_limits<float>::quiet_NaN()}) {
+    joint.set_operational_upper_limit(end);
+    EXPECT_EQ(ValidateConfig(cfg).ok(), end == 4095.0f) << end;
+  }
+  joint.set_operational_upper_limit(2048);
+  joint.set_operational_lower_limit(-1);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_operational_lower_limit(0);
+  joint.set_physical_upper_limit(2047);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_physical_upper_limit(4095);
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  joint.set_channel(9);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_channel(1);
+  joint.set_board_name("missing");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_board_name("bus");
+  joint.set_actuator_name("bad\njoint");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.clear_actuator_name();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_actuator_name("elbow");
+  joint.mutable_sts3215_config()->set_servo_id(2);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.mutable_sts3215_config()->set_servo_id(1);
+  joint.mutable_sts3215_config()->set_move_speed(32768);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.clear_sts3215_config();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.mutable_sts3215_config();
+  joint.mutable_comm();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.clear_comm();
+  joint.mutable_control_policy();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.clear_control_policy();
+  board.set_board_type(robot::board::MOCK);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  board.clear_comm();
+  ASSERT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
+  robot.mutable_joint_control()->add_vendor_boards("bus");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  robot.mutable_joint_control()->clear_vendor_boards();
+  joint.mutable_sts3215_config()->set_hold_position_on_enable(true);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.mutable_sts3215_config()->set_hold_position_on_enable(false);
+  board.mutable_channels(0)->set_drive(robot::board::STEP_DIR);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_motor_type(robot::action::MOTOR_STEPPER_NEMA17);
+  joint.mutable_stepper_config();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, JointControlAllowsOneOwnerForMultipleDistinctChannels) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto& board = *robot.mutable_boards(0);
+  auto& control = *robot.mutable_joint_control();
+  auto* channel = board.add_channels();
+  *channel = board.channels(0);
+  channel->set_index(2);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  channel->mutable_servo_bus()->set_servo_id(2);
+  channel->set_index(1);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  channel->set_index(2);
+  auto* second = control.add_joints();
+  *second = control.joints(0);
+  second->set_channel(2);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  second->set_actuator_name("wrist");
+  ASSERT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
+  second->set_channel(1);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  second->set_channel(2);
+  control.add_vendor_boards("bus");
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  control.add_vendor_boards("bus");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  control.set_vendor_boards(1, "unknown");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  control.clear_vendor_boards();
+  *robot.add_boards() = board;
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, JointControlRejectsSerialAliasesAcrossOwnersAndLegacyNodes) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto& control = *robot.mutable_joint_control();
+  const auto dir = std::filesystem::path(::testing::TempDir()) / "joint-control";
+  std::filesystem::create_directories(dir);
+  const auto alias = dir / "alias";
+  std::filesystem::create_directory_symlink(dir, alias);
+  robot.mutable_boards(0)->mutable_comm()->mutable_serial_config()->set_port(
+      (dir / "offline").string());
+  auto* second = robot.add_boards();
+  *second = robot.boards(0);
+  second->set_name("other");
+  second->mutable_comm()->mutable_serial_config()->set_port((alias / "offline").string());
+  auto* joint = control.add_joints();
+  *joint = control.joints(0);
+  joint->set_actuator_name("other_joint");
+  joint->set_board_name("other");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  control.add_vendor_boards("other");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  second->mutable_comm()->mutable_serial_config()->set_port((dir / "separate").string());
+  EXPECT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
+  control.mutable_joints()->RemoveLast();
+  control.set_vendor_boards(0, "bus");
+  auto* action = robot.mutable_actions()->add_single_actions();
+  action->mutable_node()->set_node_type(ros2::node::ACTUATOR_SUBSCRIBER);
+  action->set_action_type(robot::action::ACTUATOR);
+  *action->mutable_actuator() = control.joints(0);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  action->mutable_actuator()->set_board_name("other");
+  action->mutable_actuator()->set_actuator_name("legacy");
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  second->mutable_comm()->mutable_serial_config()->set_port((alias / "offline").string());
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  EXPECT_FALSE(std::filesystem::exists(dir / "offline"));
+  std::filesystem::remove(alias);
+  std::filesystem::remove(dir);
+}
+
 TEST(ValidationTest, DiscoveryModesAndDomainLimits) {
   Config config;
   auto& net = *config.mutable_general()->mutable_ros2_network();

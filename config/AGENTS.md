@@ -487,6 +487,39 @@ the shared ID, board references and topics. Replace the old executables with
 place of `mcu_bus_node_<id>`, `device_bus_node_<id>`, or `board_node_<id>`. The protobuf value
 for `BOARD_PUBSUB` is 9.
 
+## Coordinated joint mapping
+
+The optional [`robot.joint_control`](proto/robot.proto) describes an ordered
+group of position actuators for offline mapping. Omitting it leaves existing
+presets and node assignments unchanged. Each entry reuses the actuator
+schema. Declare it once under `joint_control.joints` and keep it out of
+`actions.single_actions`. A legacy node or another board cannot share the
+mapped bus, even through a serial alias. Several joints can share one board.
+
+- `update_rate_hz` requests 1–1000 whole updates per second for the group.
+  It does not establish a rate achievable on the physical bus.
+- `actuator_name` is the model joint name. Joint and board names start with
+  a letter or underscore and continue with letters, digits, underscores,
+  dots or hyphens. Each joint selects one unique `board_name` and `channel`.
+- Use `MOTOR_STS3215`, `sts3215_config` and a `SERVO_BUS_UART` channel on
+  a `FEETECH_BUS` or a transport-free `MOCK` board. The Feetech channel owns
+  the servo ID. Leave legacy comm, actuator type and node source policy unset.
+  Both command and feedback expose absolute revolute position in radians.
+  Native move speed is a device setting, never a velocity command interface.
+- Supply strictly increasing operational limits in whole ticks from 0 to
+  4095. Both physical limits zero means unspecified. If supplied they must
+  contain the operational range. The [shared motor conversion](../robot/action/motors/drivers/sts3215_units.h)
+  uses 4096 ticks per revolution with zero ticks at zero radians.
+- By default Joshua owns the board. `vendor_boards` assigns each named
+  physical bus exclusively to an external implementation. The backend must
+  supply the matching implementation or reject the mapping.
+
+`ValidateConfig(config)` checks these bindings without opening devices.
+`ValidateConfig(config, model)` also requires the mapped joints in a supplied
+`PhysicalLayout` with revolute limits in radians covering the operational
+range. Geometry stays in the model. The backend imports the joint metadata
+and derives its own declarations. Mapping does not schedule or start a node.
+
 ## Control policy
 
 Set `actuator.control_policy.initial_source` to a subscription's `source_id`

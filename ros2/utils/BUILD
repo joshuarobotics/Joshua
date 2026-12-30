@@ -115,6 +115,7 @@ cc_library(
     deps = [
         ":qos_setting",
         ":robot_time_conversion",
+        "//robot/action/motors/drivers:sts3215_units",
         "//robot/action/proto:action_cc_proto",
         "//robot/action/proto:action_packet_cc_proto",
         "//robot/perception/proto:perception_cc_proto",

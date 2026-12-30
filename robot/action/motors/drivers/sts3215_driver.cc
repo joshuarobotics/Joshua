@@ -8,6 +8,7 @@
 #include <string>
 #include <thread>
 
+#include "robot/action/motors/drivers/sts3215_units.h"
 #include "utils/status_macros.h"
 
 namespace robot::action {
@@ -72,7 +73,7 @@ absl::Status Sts3215Driver::SetAction(const robot::action::ActionPacket& action_
         return absl::UnimplementedError("STS3215 driver has no SI velocity/effort contract");
       if (command.position_encoding() == JointCommand::POSITION_SI) {
         if (command.has_position()) {
-          command.set_position(command.position() * (4096.0 / (2.0 * 3.14159265358979323846)));
+          command.set_position(command.position() * kSts3215TicksPerRadian);
           command.set_position_encoding(JointCommand::POSITION_NATIVE);
         }
       } else if (command.position_encoding() != JointCommand::POSITION_NATIVE) {

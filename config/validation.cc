@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -12,7 +13,10 @@
 
 #include "absl/strings/str_cat.h"
 #include "re2/re2.h"
+#include "robot/action/motors/drivers/sts3215_units.h"
 #include "robot/board/factory/board_resolver.h"
+#include "robot/board/factory/motor_channel_validation.h"
+#include "robot/board/feetech_bus/feetech_bus_config.h"
 #include "robot/board/feetech_bus/feetech_protocol.h"
 #include "robot/board/joshua_wire/coordinator_policy.h"
 #include "robot/board/peripheral/board_resources.h"
@@ -47,7 +51,7 @@ struct DeviceDependencies {
 
 struct Connection {
   std::string owner;
-  uint32_t node_id;
+  std::optional<uint32_t> node_id;
   robot::comm::Comm comm;
 };
 
@@ -356,6 +360,97 @@ absl::StatusOr<std::vector<Connection>> ResolveConnections(
   return connections;
 }
 
+absl::Status ValidateControlJoint(const Robot& robot, const robot::action::Actuator& joint) {
+  const auto& name = joint.actuator_name();
+  ABSL_ASSIGN_OR_RETURN(const auto binding,
+                        robot::board::ResolveChannelConfig(
+                            robot.boards(), name, joint.board_name(), joint.channel()));
+  ABSL_RETURN_IF_ERROR(
+      robot::board::ValidateMotorChannel(joint.motor_type(), binding.channel->drive()));
+  if (joint.motor_type() != robot::action::MOTOR_STS3215 || !joint.has_sts3215_config() ||
+      joint.actuator_type() != robot::action::ACTUATOR_INVALID || joint.has_comm() ||
+      joint.has_control_policy())
+    return absl::InvalidArgumentError(
+        "Joint " + name + " requires a board-bound STS3215 position actuator without node policy");
+  const auto& sts = joint.sts3215_config();
+  if (sts.servo_id() && sts.servo_id() != binding.channel->servo_bus().servo_id())
+    return absl::InvalidArgumentError("Mismatched servo_id for joint " + name);
+  if (sts.move_speed() > 32767 ||
+      (sts.hold_position_on_enable() &&
+       (!sts.move_speed() || binding.board->board_type() != robot::board::FEETECH_BUS)))
+    return absl::InvalidArgumentError("Invalid STS3215 speed or hold policy for joint " + name);
+  const double lower = joint.operational_lower_limit();
+  const double upper = joint.operational_upper_limit();
+  if (!(0 <= lower && lower < upper && upper <= 4095) || lower != std::trunc(lower) ||
+      upper != std::trunc(upper))
+    return absl::InvalidArgumentError(
+        "Joint " + name + " requires ordered integer operational limits in [0, 4095] ticks");
+  if ((joint.physical_lower_limit() || joint.physical_upper_limit()) &&
+      !(0 <= joint.physical_lower_limit() && joint.physical_lower_limit() <= lower &&
+        upper <= joint.physical_upper_limit() && joint.physical_upper_limit() <= 4095))
+    return absl::InvalidArgumentError("Inconsistent physical limits for joint " + name);
+  return absl::OkStatus();
+}
+
+absl::Status ValidateJointControl(const Robot& robot,
+                                  const std::vector<DeviceDependencies>& devices,
+                                  std::vector<Connection>& connections) {
+  const auto& control = robot.joint_control();
+  if (!control.update_rate_hz() || control.update_rate_hz() > 1000)
+    return absl::InvalidArgumentError("joint_control.update_rate_hz must be 1..1000 Hz");
+  if (control.joints().empty())
+    return absl::InvalidArgumentError("joint_control requires at least one joint");
+
+  std::map<std::string, robot::board::BoardType> boards;
+  std::set<std::string> names;
+  std::set<std::pair<std::string, uint32_t>> channels;
+  static const RE2 identifier("[A-Za-z_][A-Za-z0-9_.-]*");
+  for (const auto& joint : control.joints()) {
+    const auto& name = joint.actuator_name();
+    const auto& board_name = joint.board_name();
+    if (!RE2::FullMatch(name, identifier) || !names.insert(name).second)
+      return absl::InvalidArgumentError("Invalid or duplicate joint_control actuator_name: " +
+                                        name);
+    if (!channels.emplace(board_name, joint.channel()).second)
+      return absl::InvalidArgumentError("Duplicate joint_control channel for " + name);
+    if (!boards.count(board_name)) {
+      ABSL_ASSIGN_OR_RETURN(const auto* board,
+                            robot::board::ResolveBoardConfig(robot.boards(), name, board_name));
+      boards.emplace(board_name, board->board_type());
+      if (!RE2::FullMatch(board_name, identifier))
+        return absl::InvalidArgumentError("Invalid joint_control board_name: " + board_name);
+      std::set<uint32_t> indices;
+      for (const auto& channel : board->channels()) {
+        if (!indices.insert(channel.index()).second)
+          return absl::InvalidArgumentError("Duplicate channel index on board " + board_name);
+      }
+      if (board->board_type() == robot::board::FEETECH_BUS) {
+        ABSL_RETURN_IF_ERROR(robot::board::ValidateFeetechBusConfig(*board));
+        connections.push_back({"Control board " + board_name, std::nullopt, board->comm()});
+      } else if (board->board_type() != robot::board::MOCK || board->has_comm()) {
+        return absl::InvalidArgumentError(
+            "Joint control requires a Feetech bus or a mock without comm: " + board_name);
+      }
+    }
+    ABSL_RETURN_IF_ERROR(ValidateControlJoint(robot, joint));
+  }
+  for (const auto& device : devices) {
+    for (const auto& ref : device.resources.board_channels) {
+      if (boards.count(ref.board_name))
+        return absl::InvalidArgumentError(device.owner + " competes for control board " +
+                                          ref.board_name);
+    }
+  }
+  std::set<std::string> vendors;
+  for (const auto& name : control.vendor_boards()) {
+    if (!boards.count(name) || !vendors.insert(name).second)
+      return absl::InvalidArgumentError("Unknown or duplicate vendor board: " + name);
+    if (boards.at(name) == robot::board::MOCK)
+      return absl::InvalidArgumentError("Vendor board requires a physical bus: " + name);
+  }
+  return absl::OkStatus();
+}
+
 absl::Status ValidateSerialConnections(const std::vector<Connection>& connections) {
   std::map<std::string, std::pair<uint64_t, uint32_t>> physical_policies;
   std::map<std::string, robot::comm::SerialIoOptions> io_policies;
@@ -401,7 +496,7 @@ absl::Status ValidateSerialConnections(const std::vector<Connection>& connection
 }
 
 absl::Status ValidateBusOwnership(const std::vector<Connection>& connections) {
-  std::map<std::string, uint32_t> port_to_node_id;
+  std::map<std::string, const Connection*> owners;
   for (const auto& connection : connections) {
     // Both serial buses and EtherCAT NICs must have one node-process owner.
     const bool serial = connection.comm.comm_type() == robot::comm::SERIAL;
@@ -417,14 +512,19 @@ absl::Status ValidateBusOwnership(const std::vector<Connection>& connections) {
           robot::comm::ResolveSerialDeviceIdentity(connection.comm.serial_config().port()));
       identity = device.key;
     }
-    const auto [it, inserted] = port_to_node_id.emplace(identity, connection.node_id);
-    if (!inserted && it->second != connection.node_id) {
+    const auto [it, inserted] = owners.emplace(identity, &connection);
+    if (inserted) continue;
+    const auto& previous = *it->second;
+    if (!previous.node_id || !connection.node_id)
+      return absl::InvalidArgumentError(absl::StrCat(
+          port, "' has competing owners: ", previous.owner, " and ", connection.owner));
+    if (previous.node_id != connection.node_id) {
       return absl::InvalidArgumentError(
           absl::StrCat(port,
                        "' is assigned to multiple node_ids (",
-                       it->second,
+                       *previous.node_id,
                        " and ",
-                       connection.node_id,
+                       *connection.node_id,
                        "); board consumers must run in the same process."));
     }
   }
@@ -805,8 +905,36 @@ absl::Status ValidateConfig(const config::Config& config) {
   ABSL_ASSIGN_OR_RETURN(auto devices, CollectDeviceDependencies(robot));
   ABSL_RETURN_IF_ERROR(ValidateNodeAssignments(devices));
   ABSL_ASSIGN_OR_RETURN(auto connections, ResolveConnections(robot.boards(), devices));
+  if (robot.has_joint_control())
+    ABSL_RETURN_IF_ERROR(ValidateJointControl(robot, devices, connections));
   ABSL_RETURN_IF_ERROR(ValidateSerialConnections(connections));
   ABSL_RETURN_IF_ERROR(ValidateBusOwnership(connections));
+  return absl::OkStatus();
+}
+
+absl::Status ValidateConfig(const Config& config, const PhysicalLayout& model) {
+  ABSL_RETURN_IF_ERROR(ValidateConfig(config));
+  if (!config.robot().has_joint_control())
+    return absl::InvalidArgumentError("Mapping requires robot.joint_control");
+  std::map<std::string, const KinematicLink*> links;
+  for (const auto& link : model.links()) {
+    if (link.name().empty() || !links.emplace(link.name(), &link).second)
+      return absl::InvalidArgumentError("Missing or duplicate model joint: " + link.name());
+  }
+  for (const auto& joint : config.robot().joint_control().joints()) {
+    const auto& name = joint.actuator_name();
+    const auto it = links.find(name);
+    if (it == links.end()) return absl::InvalidArgumentError("Unknown model joint: " + name);
+    const auto& link = *it->second;
+    if (link.joint_type() != KinematicLink::REVOLUTE)
+      return absl::InvalidArgumentError("Joint " + name + " requires a revolute model in radians");
+    if (!std::isfinite(link.lower_limit()) || !std::isfinite(link.upper_limit()) ||
+        joint.operational_lower_limit() / robot::action::kSts3215TicksPerRadian <
+            link.lower_limit() ||
+        joint.operational_upper_limit() / robot::action::kSts3215TicksPerRadian >
+            link.upper_limit())
+      return absl::InvalidArgumentError("Operational limits exceed model bounds for joint " + name);
+  }
   return absl::OkStatus();
 }
 

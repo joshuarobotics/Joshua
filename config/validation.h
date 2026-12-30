@@ -4,6 +4,7 @@
 
 #include "absl/status/status.h"
 #include "config/proto/config.pb.h"
+#include "config/proto/physical_layout.pb.h"
 
 namespace config {
 
@@ -13,6 +14,7 @@ namespace config {
 // drivers. Sensor config checks and dependency extraction are private to this
 // module; factories retain defensive checks at construction boundaries.
 absl::Status ValidateConfig(const config::Config& config);
+absl::Status ValidateConfig(const Config& config, const PhysicalLayout& model);
 
 // Shared by preset validation and runtime checks of the inherited domain.
 absl::Status ValidateRos2Network(const Ros2NetworkConfig& config);

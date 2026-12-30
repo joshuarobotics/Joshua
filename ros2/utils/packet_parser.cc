@@ -11,6 +11,7 @@
 
 #include "absl/strings/str_join.h"
 #include "rclcpp/rclcpp.hpp"
+#include "robot/action/motors/drivers/sts3215_units.h"
 #include "ros2/logging.h"
 #include "ros2/utils/qos_setting.h"
 #include "ros2/utils/robot_time_conversion.h"
@@ -46,10 +47,6 @@ namespace {
 
 using robot::action::ActionPacket;
 using robot::action::JointCommand;
-// STS3215 encoder resolution is a device property (4096 ticks/revolution).
-// JointState uses radians; scalar messages keep the existing native units.
-constexpr double kPi = 3.14159265358979323846;
-constexpr double kStsTicksPerRadian = 4096.0 / (2.0 * kPi);
 
 template <typename T>
 struct MessageTag {
@@ -149,7 +146,8 @@ absl::Status EncodePosition(float value,
                             double timestamp,
                             Message& message) {
   if constexpr (std::is_same_v<Message, sensor_msgs::msg::JointState>) {
-    ABSL_ASSIGN_OR_RETURN(auto radians, CheckedNumber<double>(value / kStsTicksPerRadian));
+    ABSL_ASSIGN_OR_RETURN(auto radians,
+                          CheckedNumber<double>(value / robot::action::kSts3215TicksPerRadian));
     message.name = {name};
     message.position = {radians};
     ABSL_ASSIGN_OR_RETURN(message.header.stamp, ToRosTimestamp(timestamp));
