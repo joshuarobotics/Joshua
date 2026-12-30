@@ -90,6 +90,17 @@ interface. Keep vendor parameter checks and emission together in the
 vendor board and joint helpers. The output passes the Jazzy hardware
 description parser before generation succeeds.
 
+Jazzy derives a ROS node name from each system name. The adapter replaces
+periods and hyphens in board names with underscores for this purpose.
+In first joint order it appends `_2`, `_3` and so on to avoid case-insensitive
+collisions with earlier systems, the manager and the two controllers.
+Joshua's `board_name` and vendor plugin arguments keep the original spelling.
+
+The adapter rejects a URDF safety controller whose soft limits have no
+overlap with the configured position range. Each mock joint starts at the
+lower end of that overlap, or at its operational lower limit when there
+are no soft limits. Physical systems supply their own measured positions.
+
 | Bus owner | Hardware declaration |
 |---|---|
 | Mock | `mock_components/GenericSystem` with no device endpoint |

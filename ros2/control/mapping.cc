@@ -7,9 +7,11 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
+#include "absl/strings/str_replace.h"
 #include "config/validation.h"
 #include "hardware_interface/component_parser.hpp"
 #include "re2/re2.h"
@@ -112,9 +114,14 @@ absl::StatusOr<const char*> InterfaceName(config::JointInterface interface) {
 absl::StatusOr<XMLElement*> AddBoard(XMLElement* robot,
                                      const std::string& name,
                                      const config::ResolvedControlBoard& board,
+                                     std::set<std::string>& node_names,
                                      const std::map<std::string, std::string>& vendor_plugins) {
+  const auto base = absl::StrReplaceAll(name, {{"-", "_"}, {".", "_"}});
+  auto system_name = base;
+  for (int suffix = 2; !node_names.insert(absl::AsciiStrToLower(system_name)).second; ++suffix)
+    system_name = absl::StrCat(base, "_", suffix);
   auto* system = robot->InsertNewChildElement("ros2_control");
-  system->SetAttribute("name", name.c_str());
+  system->SetAttribute("name", system_name.c_str());
   system->SetAttribute("type", "system");
   auto* hardware = system->InsertNewChildElement("hardware");
   auto* plugin = hardware->InsertNewChildElement("plugin");
@@ -135,6 +142,12 @@ absl::StatusOr<XMLElement*> AddBoard(XMLElement* robot,
   return system;
 }
 
+std::string PrintUrdf(const tinyxml2::XMLDocument& document) {
+  tinyxml2::XMLPrinter printer;
+  document.Print(&printer);
+  return printer.CStr();
+}
+
 absl::StatusOr<ControlDescription> RenderControlDescription(
     tinyxml2::XMLDocument& document,
     const config::ResolvedJointMapping& mapping,
@@ -148,6 +161,9 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
   const auto command_type = mapping.joints.front().capabilities.command;
   ABSL_ASSIGN_OR_RETURN(auto command_name, InterfaceName(command_type));
   std::map<std::string, XMLElement*> systems;
+  std::set<std::string> node_names = {
+      "controller_manager", "joint_state_broadcaster", "position_controller"};
+  std::map<std::string, XMLElement*> mock_positions;
   std::vector<std::string> names;
   for (const auto& joint : mapping.joints) {
     const auto& board_name = joint.actuator.board_name();
@@ -159,8 +175,8 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
     ABSL_ASSIGN_OR_RETURN(auto state_name, InterfaceName(joint.capabilities.state));
     auto& system = systems[board_name];
     if (!system) {
-      ABSL_ASSIGN_OR_RETURN(system,
-                            AddBoard(document.RootElement(), board_name, board, vendor_plugins));
+      ABSL_ASSIGN_OR_RETURN(
+          system, AddBoard(document.RootElement(), board_name, board, node_names, vendor_plugins));
     }
     auto* element = system->InsertNewChildElement("joint");
     element->SetAttribute("name", name.c_str());
@@ -172,16 +188,32 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
     const auto& range = joint.capabilities.position_limits;
     Param(command, "min")->SetText(range.lower_rad);
     Param(command, "max")->SetText(range.upper_rad);
-    element->InsertNewChildElement("state_interface")->SetAttribute("name", state_name);
+    auto* state = element->InsertNewChildElement("state_interface");
+    state->SetAttribute("name", state_name);
+    if (board.type == robot::board::MOCK) {
+      auto* initial = Param(state, "initial_value");
+      initial->SetText(range.lower_rad);
+      mock_positions.emplace(name, initial);
+    }
     names.push_back("'" + name + "'");
   }
 
-  tinyxml2::XMLPrinter printer;
-  document.Print(&printer);
   ControlDescription output;
-  output.urdf = printer.CStr();
+  output.urdf = PrintUrdf(document);
   try {
-    hardware_interface::parse_control_resources_from_urdf(output.urdf);
+    bool updated = false;
+    for (const auto& system : hardware_interface::parse_control_resources_from_urdf(output.urdf)) {
+      for (const auto& [name, limits] : system.soft_limits) {
+        if (!(limits.min_position <= limits.max_position))
+          return absl::InvalidArgumentError("Incompatible URDF soft limits for joint " + name);
+        const auto mock = mock_positions.find(name);
+        if (mock != mock_positions.end()) {
+          mock->second->SetText(limits.min_position);
+          updated = true;
+        }
+      }
+    }
+    if (updated) output.urdf = PrintUrdf(document);
   } catch (const std::exception& error) {
     return absl::InvalidArgumentError(absl::StrCat("Invalid control description: ", error.what()));
   }

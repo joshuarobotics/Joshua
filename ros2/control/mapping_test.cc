@@ -129,6 +129,56 @@ TEST_F(MappingTest, RejectsConflictingLimitsForTheSameJoint) {
   EXPECT_NE(mapped.status().message().find("elbow"), std::string::npos);
 }
 
+TEST_F(MappingTest, MockInitialPositionIsInsideResolvedPositionLimits) {
+  model.replace(model.find("lower=\"0\""), 9, "lower=\"0.7\"");
+  const auto output = MapJointControl(cfg, model);
+  ASSERT_TRUE(output.ok()) << output.status();
+  const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
+  for (const auto& joint : systems.at(0).joints) {
+    const auto& state = joint.state_interfaces.at(0);
+    ASSERT_FALSE(state.initial_value.empty()) << joint.name;
+    EXPECT_EQ(std::stod(state.initial_value), std::stod(joint.command_interfaces.at(0).min));
+  }
+}
+
+TEST_F(MappingTest, ChecksEffectiveSoftLimitsAndStartsMockInsideTheOverlap) {
+  model.insert(model.find("</joint>"),
+               "<safety_controller soft_lower_limit='0.1' soft_upper_limit='0.6' "
+               "k_position='20' k_velocity='1'/>");
+  const auto disjoint = MapJointControl(cfg, model);
+  EXPECT_FALSE(disjoint.ok());
+  EXPECT_NE(disjoint.status().message().find("elbow"), std::string::npos);
+  model.replace(model.find("0.6"), 3, "1.4");
+  model.replace(model.find("0.1'"), 3, "0.9");
+  const auto output = MapJointControl(cfg, model);
+  ASSERT_TRUE(output.ok()) << output.status();
+  const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
+  const auto& elbow = systems.at(0).joints.at(1);
+  EXPECT_EQ(elbow.name, "elbow");
+  EXPECT_EQ(std::stod(elbow.state_interfaces.at(0).initial_value), 0.9);
+}
+
+TEST_F(MappingTest, HardwareNodeNamesAreValidAndDistinctWithoutChangingBoardIdentity) {
+  UseTwoBuses();
+  auto& robot = *cfg.mutable_robot();
+  auto& control = *robot.mutable_joint_control();
+  robot.mutable_boards(0)->set_name("arm-bus");
+  control.mutable_joints(0)->set_board_name("arm-bus");
+  robot.mutable_boards(1)->set_name("Arm.bus");
+  control.mutable_joints(1)->set_board_name("Arm.bus");
+  control.set_vendor_boards(0, "Arm.bus");
+  const auto output = MapJointControl(cfg, model, {{"Arm.bus", "vendor/Example"}});
+  ASSERT_TRUE(output.ok()) << output.status();
+  const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
+  ASSERT_EQ(systems.size(), 2u);
+  EXPECT_EQ(systems[0].name, "arm_bus");
+  EXPECT_EQ(systems[1].name, "Arm_bus_2");
+  EXPECT_EQ(systems[0].hardware_parameters.at("board_name"), "arm-bus");
+  EXPECT_EQ(systems[1].hardware_plugin_name, "vendor/Example");
+  for (const auto& system : systems)
+    EXPECT_TRUE(system.joints.at(0).state_interfaces.at(0).initial_value.empty());
+}
+
 TEST_F(MappingTest, RequiresExplicitBoundsOnlyForMappedJoints) {
   const std::string lower = "lower=\"0\"";
   model.erase(model.find(lower), lower.size());
