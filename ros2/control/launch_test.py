@@ -40,6 +40,14 @@ from std_msgs.msg import Float64MultiArray  # noqa: E402
 ARM = Path("ros2/control/testdata/arm").absolute()
 
 
+def arm_at_target(states, wrist):
+    return (
+        bool(states)
+        and abs(states[-1].get("wrist", math.nan) - wrist) < 1e-6
+        and abs(states[-1].get("elbow", math.nan) - 1.25) < 1e-6
+    )
+
+
 class ControlLaunchTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -138,11 +146,7 @@ class ControlLaunchTest(unittest.TestCase):
         while time.monotonic() < deadline:
             commands.publish(Float64MultiArray(data=[wrist, 1.25]))
             rclpy.spin_once(self.node, timeout_sec=0.05)
-            if (
-                states
-                and abs(states[-1]["wrist"] - wrist) < 1e-6
-                and abs(states[-1]["elbow"] - 1.25) < 1e-6
-            ):
+            if arm_at_target(states, wrist):
                 break
         else:
             self.fail(self.log.read_text())
@@ -406,6 +410,11 @@ class ControlLaunchTest(unittest.TestCase):
         self.assertEqual(report["samples"], 1)
         self.assertNotIn("missed_deadlines", report)
 
+    def test_timing_requires_both_joints_at_target(self):
+        self.assertTrue(arm_at_target([{"wrist": 0.5, "elbow": 1.25}], 0.5))
+        self.assertFalse(arm_at_target([{"wrist": 0.5, "elbow": math.pi / 4}], 0.5))
+        self.assertFalse(arm_at_target([{"wrist": math.nan, "elbow": 1.25}], 0.5))
+
     def test_mock_cycle_timing(self):
         states = self.observe_states()
         diagnostics = {}
@@ -417,7 +426,7 @@ class ControlLaunchTest(unittest.TestCase):
                     diagnostics.update({kv.key: kv.value for kv in status.values})
 
         def measure(msg):
-            if not states or abs(states[-1]["wrist"] - 0.5) > 1e-6:
+            if not arm_at_target(states, 0.5):
                 return
             data = {s.name: s.value for s in msg.statistics}
             board = "joshua_board_1."
@@ -442,7 +451,7 @@ class ControlLaunchTest(unittest.TestCase):
         self.wait_for_timing_startup()
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
-            if not states or abs(states[-1]["wrist"] - 0.5) > 1e-6:
+            if not arm_at_target(states, 0.5):
                 commands.publish(Float64MultiArray(data=[0.5, 1.25]))
             rclpy.spin_once(self.node, timeout_sec=0.05)
             if len(samples) == 200 and "update_rate" in diagnostics:

@@ -239,10 +239,10 @@ void BoardSystem::ResetClaims() {
 CallbackReturn BoardSystem::on_deactivate(const rclcpp_lifecycle::State&) {
   std::lock_guard lock(session_mutex_);
   if (!group_) return CallbackReturn::ERROR;
-  auto status = CheckStopCompletion();
+  const auto status = CheckStopCompletion();
+  if (!Check(status)) return CallbackReturn::FAILURE;
   ResetClaims();
-  status.Update(group_->Disarm());
-  return Check(status) ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
+  return Check(group_->Disarm()) ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
 }
 
 CallbackReturn BoardSystem::Release() {

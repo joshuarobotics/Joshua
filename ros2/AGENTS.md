@@ -174,6 +174,11 @@ fallback chains on Joshua boards. If a fallback switch is rejected,
 Jazzy can return all command handles without delivering the stop to the
 adapter, leaving the group armed even when no controller holds a claim.
 
+For planned shutdown, stop the controller through Controller Manager
+before terminating the process. Jazzy 4.50 can release controller handles
+before hardware shutdown without a stop switch. A batch staged by the
+last update can still reach the board during that interval.
+
 Controller Manager can perform a mode switch on a service thread during
 a read or write. Each adapter serializes these callbacks with activation,
 deactivation and cleanup under its own mutex. A switch can wait for
@@ -187,9 +192,11 @@ belongs to a stopping interface. An empty write ends this allowance.
 The switch must release the missing joints before the next write or
 hardware deactivation. Switching other joints cannot satisfy that
 requirement or rearm the group. If the stop remains incomplete,
-the adapter latches the failure in the position group
-and reports an error. Releasing and reclaiming interfaces or cycling
-hardware activation cannot clear it. Clean up the session, reconfigure,
+the adapter latches the failure in the position group. A deactivation
+request at that point returns `FAILURE` so the next read or write can
+report the fault and Resource Manager can withdraw the interfaces.
+Releasing and reclaiming interfaces or cycling hardware activation
+cannot clear it. Clean up the session, reconfigure,
 activate, then explicitly switch the controller and send a fresh command.
 A timed-out request cannot excuse later partial batches.
 
@@ -236,9 +243,9 @@ docker compose run --rm build-control-u24-x86 bazel test \
   //ros2/control:launch_test
 ```
 
-[The test](control/launch_test.py) records 200 distinct cycles after mock
-feedback reflects the target. Controller Manager supplies the rate and
-phase summaries on `/diagnostics`. Those summaries have their own sampling
+[The test](control/launch_test.py) records 200 distinct cycles while both
+mock joints report their target positions. Controller Manager supplies
+the rate and phase summaries on `/diagnostics`. Those summaries have their own sampling
 window. If samples arrive without a rate or terminal fault record, the
 test reports the sample count and missing rate before failing.
 On mock boards, three scalars on the existing

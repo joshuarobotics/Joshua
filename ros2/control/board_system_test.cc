@@ -526,7 +526,7 @@ TEST_F(BoardSystemTest, DeactivationBeforeTheNextWriteCannotClearAnAbandonedStop
   ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
   ASSERT_TRUE(commands[0]->set_value(0.5));
   ASSERT_EQ(system.write(time, period), return_type::OK);
-  EXPECT_EQ(system.on_deactivate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_deactivate(state), CallbackReturn::FAILURE);
   EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
 }
 

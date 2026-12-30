@@ -47,7 +47,9 @@ class PackageMetadataTest(unittest.TestCase):
                 str(root / "opt/ros/jazzy") + ":" + env["AMENT_PREFIX_PATH"]
             )
             env["JOSHUA_CONTROL_CONFIG"] = str(preset)
-            for index, fault in enumerate(("partial", "overdue", "abandoned_stop")):
+            for index, fault in enumerate(
+                ("partial", "overdue", "abandoned_stop", "deactivate_during_stop")
+            ):
                 result = subprocess.run(
                     [Path(sys.argv[2]).absolute(), f"--gtest_filter=*/{index}"],
                     cwd=output,
@@ -58,7 +60,7 @@ class PackageMetadataTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertIn("mock cycle failed", result.stdout)
-                if fault == "abandoned_stop":
+                if fault in ("abandoned_stop", "deactivate_during_stop"):
                     self.assertIn("Controller stop did not complete", result.stdout)
                 samples = {} if fault == "overdue" else {1: (10000, 10)}
                 report = mock_timing_report(samples, {}, result.stdout)

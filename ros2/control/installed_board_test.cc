@@ -8,9 +8,10 @@
 
 #include "gtest/gtest.h"
 #include "hardware_interface/resource_manager.hpp"
+#include "lifecycle_msgs/msg/state.hpp"
 #include "rclcpp/rclcpp.hpp"
 
-enum class Fault { kPartial, kOverdue, kAbandonedStop };
+enum class Fault { kPartial, kOverdue, kAbandonedStop, kDeactivateDuringStop };
 
 class InstalledBoardTest : public testing::TestWithParam<Fault> {};
 
@@ -44,24 +45,37 @@ TEST_P(InstalledBoardTest, FaultWithdrawsThePackagedBoard) {
     EXPECT_NEAR(position.get_optional().value(), 1.25, 1e-6);
   }
 
+  const bool deactivate = GetParam() == Fault::kDeactivateDuringStop;
   ASSERT_TRUE(wrist.set_value(0.25));
   if (GetParam() == Fault::kOverdue) {
     ASSERT_TRUE(elbow.set_value(1.25));
     std::this_thread::sleep_for(std::chrono::milliseconds(12));
-  } else if (GetParam() == Fault::kAbandonedStop) {
+  } else if (GetParam() == Fault::kAbandonedStop || deactivate) {
     ASSERT_TRUE(manager.prepare_command_mode_switch({}, {"elbow/position"}));
     ASSERT_EQ(manager.write(time, period).result, hardware_interface::return_type::OK);
-    ASSERT_EQ(manager.read(time, period).result, hardware_interface::return_type::OK);
-    ASSERT_TRUE(wrist.set_value(0.6));
-    ASSERT_TRUE(elbow.set_value(1.25));
+    if (deactivate) {
+      rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE,
+                                       "inactive");
+      EXPECT_EQ(manager.set_component_state("joshua_board_1", inactive),
+                hardware_interface::return_type::ERROR);
+    } else {
+      ASSERT_EQ(manager.read(time, period).result, hardware_interface::return_type::OK);
+      ASSERT_TRUE(wrist.set_value(0.6));
+      ASSERT_TRUE(elbow.set_value(1.25));
+    }
   }
-  const auto fault = manager.write(time, period);
+  const auto fault = deactivate ? manager.read(time, period) : manager.write(time, period);
   EXPECT_EQ(fault.result, hardware_interface::return_type::ERROR);
   EXPECT_EQ(fault.failed_hardware_names, std::vector<std::string>{"joshua_board_1"});
-  EXPECT_FALSE(manager.command_interface_is_available("wrist/position"));
-  EXPECT_FALSE(manager.command_interface_is_available("elbow/position"));
+  for (const auto& key : claims) {
+    EXPECT_FALSE(manager.command_interface_is_available(key));
+    EXPECT_FALSE(manager.state_interface_is_available(key));
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Faults,
                          InstalledBoardTest,
-                         testing::Values(Fault::kPartial, Fault::kOverdue, Fault::kAbandonedStop));
+                         testing::Values(Fault::kPartial,
+                                         Fault::kOverdue,
+                                         Fault::kAbandonedStop,
+                                         Fault::kDeactivateDuringStop));
