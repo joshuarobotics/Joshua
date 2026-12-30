@@ -168,8 +168,10 @@ a read or write. Each adapter serializes these callbacks with activation,
 deactivation and cleanup under its own mutex. A switch can wait for
 synchronous I/O, and measured enable can delay the next cycle.
 Jazzy can skip a stopping controller's update before performing the
-switch. On the first write after preparation, if only the stopping
-interfaces lack commands, the adapter discards the partial batch and
+switch. If a command was already staged when the stop was prepared,
+the current batch can finish before the controller skips its next update.
+For that next update only, if the missing commands in a partial batch
+all belong to stopping interfaces, the adapter discards the batch and
 disarms immediately. If the switch has not released the claims by the
 next write, the adapter latches the failed stop in the position group
 and reports an error. Releasing and reclaiming interfaces or cycling
@@ -181,13 +183,14 @@ The generated position controller spans all coordinated boards in the
 process's single `JOSHUA_CONTROL_CONFIG`. Jazzy can withdraw a failed
 board's interfaces before the controller releases its other claims,
 skipping the remaining stop callbacks. Multi-board adapters therefore
-share a fault flag and a generation number for pending switches.
-Jazzy may abandon preparation without a cancellation callback. Taking
-an unclaimed board offline invalidates its pending start across peers.
-Idle peers stay available. Attempting to perform a stale start fails
-and sets the fault flag.
-If a peer has already begun that switch or the departing board still
-has claims, withdrawal sets the fault flag immediately. Stop the
+share a fault flag and number their preparations in callback order.
+Jazzy 4.50 visits participating systems in the same order for prepare
+and perform. It can abandon preparation without a cancellation callback.
+When a start runs, any earlier start still pending was skipped and expires.
+Taking that unclaimed board offline leaves an independent controller
+running. A withdrawal during preparation invalidates the pending switch.
+Attempting a stale start, withdrawing a board still due to start after a
+peer has started, or withdrawing a claimed board sets the fault flag. Stop the
 controller before planned maintenance. An inactive board rejects starts
 during preparation. A peer checks the flag on the next read, write or
 mode switch, clears commands, attempts disable and returns an error to
@@ -231,7 +234,8 @@ excludes the manager's surrounding work. Missing telemetry is reported
 separately. A failing mock read or write logs its final cycle because
 Resource Manager can remove the interfaces before the next introspection
 publication. [The report](control/mock_timing.py) merges this record by
-cycle number and prints the partial results before the test fails.
+cycle number and prints the partial results before the test fails, even
+if the launcher has not reported successful startup.
 Only the first write following a read completes a sample. A failure on
 the first read or write contributes duration and deadline counts even
 when there is no earlier read to measure jitter against. The jitter

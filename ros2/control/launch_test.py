@@ -1,3 +1,4 @@
+import io
 import json
 import math
 import os
@@ -8,7 +9,9 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import Mock
 
 from ros2.control.mock_timing import mock_timing_report
 from ros2.utils.ros_python_paths import setup_import_paths
@@ -367,6 +370,36 @@ class ControlLaunchTest(unittest.TestCase):
             self.log.read_text().count("disarming after a controller peer fault"), 1
         )
 
+    def print_timing(self, samples, diagnostics):
+        report = mock_timing_report(samples, diagnostics, self.log.read_text())
+        if report:
+            print("CTRL-05 " + json.dumps(report, sort_keys=True), flush=True)
+        return report
+
+    def wait_for_timing_startup(self):
+        try:
+            self.wait_for("Node startup checks completed")
+        except AssertionError:
+            self.print_timing({}, {})
+            raise
+
+    def test_timing_failure_before_startup_reports_the_first_cycle(self):
+        self.process = Mock()
+        self.process.poll.return_value = 1
+        self.log.write_text(
+            "joshua_board_1 mock cycle failed: cycle=1 interval_us=0.000 "
+            "duration_us=12500.000 rate_hz=100"
+        )
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaisesRegex(
+            AssertionError, "Missing Node startup checks completed"
+        ):
+            self.wait_for_timing_startup()
+        report = json.loads(output.getvalue().removeprefix("CTRL-05 "))
+        self.assertTrue(report["terminal_fault"])
+        self.assertEqual(report["missed_deadlines"], 1)
+        self.assertIsNone(report["absolute_start_jitter_us"])
+
     def test_mock_cycle_timing(self):
         states = self.observe_states()
         diagnostics = {}
@@ -400,7 +433,7 @@ class ControlLaunchTest(unittest.TestCase):
             Float64MultiArray, "/position_controller/commands", 1
         )
         self.start()
-        self.wait_for("Node startup checks completed")
+        self.wait_for_timing_startup()
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             if not states or abs(states[-1]["wrist"] - 0.5) > 1e-6:
@@ -408,9 +441,9 @@ class ControlLaunchTest(unittest.TestCase):
             rclpy.spin_once(self.node, timeout_sec=0.05)
             if len(samples) == 200 and "update_rate" in diagnostics:
                 break
+        report = self.print_timing(samples, diagnostics)
         output = self.log.read_text()
-        report = mock_timing_report(samples, diagnostics, output)
-        print("CTRL-05 " + json.dumps(report, sort_keys=True), flush=True)
+        self.assertIsNotNone(report, output)
         self.assertFalse(report["terminal_fault"], output)
         self.assertEqual(len(samples), 200, output)
         self.assertEqual(len(report["manager"]), 5, output)

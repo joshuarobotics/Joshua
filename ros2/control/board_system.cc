@@ -48,31 +48,33 @@ struct BoardSystem::ControlSession {
   std::size_t PrepareSwitch() {
     std::lock_guard lock(mutex);
     if (performing) {
-      ++generation;
+      retired_through = last_prepared;
       performing = false;
     }
-    return generation;
+    return ++last_prepared;
   }
 
   bool BeginStart(std::size_t prepared) {
     std::lock_guard lock(mutex);
-    if (prepared != generation || fault) return false;
+    if (prepared <= retired_through || fault) return false;
+    retired_through = prepared;
     performing = true;
     return true;
   }
 
   void CancelStart(std::size_t prepared) {
     std::lock_guard lock(mutex);
-    if (prepared != generation) return;
+    if (prepared <= retired_through) return;
     if (performing) fault = true;
-    ++generation;
+    retired_through = last_prepared;
   }
 
   std::atomic_bool fault{false};
 
  private:
   std::mutex mutex;
-  std::size_t generation = 0;
+  std::size_t last_prepared = 0;
+  std::size_t retired_through = 0;
   bool performing = false;
 };
 
@@ -226,7 +228,7 @@ void BoardSystem::ResetClaims() {
     if (session_ && joint.claimed) session_->fault = true;
     joint.claimed = false;
     joint.starting = false;
-    joint.stopping = false;
+    joint.stop_writes_remaining = 0;
   }
   active_ = false;
   pending_interval_us_.reset();
@@ -274,11 +276,16 @@ return_type BoardSystem::prepare_command_mode_switch(const std::vector<std::stri
     starting |= count == 1;
   }
   if (starting && !CanStart()) return return_type::ERROR;
-  const auto generation = session_ ? session_->PrepareSwitch() : 0;
-  if (starting) prepared_start_ = generation;
+  const auto sequence = session_ ? session_->PrepareSwitch() : 0;
+  if (starting) prepared_start_ = sequence;
   for (auto& joint : joints_) {
     joint.starting = std::find(start.begin(), start.end(), joint.key) != start.end();
-    joint.stopping = std::find(stop.begin(), stop.end(), joint.key) != stop.end();
+    joint.stop_writes_remaining = 0;
+    if (joint.claimed && std::find(stop.begin(), stop.end(), joint.key) != stop.end()) {
+      double command;
+      get_command(joint.command, command, true);
+      joint.stop_writes_remaining = std::isnan(command) ? 1 : 2;
+    }
   }
   return return_type::OK;
 }
@@ -303,7 +310,7 @@ return_type BoardSystem::perform_command_mode_switch(const std::vector<std::stri
   bool changed = false;
   bool complete = true;
   for (auto& joint : joints_) {
-    joint.stopping = false;
+    joint.stop_writes_remaining = 0;
     const bool claim = starting && joint.starting;
     if (claim || std::find(stop.begin(), stop.end(), joint.key) != stop.end()) {
       joint.claimed = claim;
@@ -352,12 +359,14 @@ return_type BoardSystem::write(const rclcpp::Time&, const rclcpp::Duration&) {
   bool expected_stop = true;
   for (std::size_t i = 0; i < joints_.size(); ++i) {
     get_command(joints_[i].command, targets_[i], true);
-    const bool stopping = std::exchange(joints_[i].stopping, false);
+    auto& remaining = joints_[i].stop_writes_remaining;
     if (std::isnan(targets_[i])) {
       missing = true;
-      expected_stop &= stopping;
+      expected_stop &= remaining != 0;
+      remaining = 0;
     } else {
       received = true;
+      if (remaining) --remaining;
     }
   }
   if (received) {

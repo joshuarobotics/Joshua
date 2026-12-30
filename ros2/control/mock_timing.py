@@ -16,8 +16,10 @@ def mock_timing_report(samples, diagnostics, log):
         if cycle == "1" and interval == 0:
             interval = None
         samples[int(cycle)] = (interval, float(duration))
-    else:
+    elif samples:
         rate = diagnostics["update_rate"]
+    else:
+        return None
     report = cycle_report(1e6 / float(rate), list(samples.values()))
     report.update(
         workload="arm.pbtxt, one mock board, two held position commands",

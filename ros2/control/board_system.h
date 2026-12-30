@@ -46,7 +46,7 @@ class BoardSystem final : public hardware_interface::SystemInterface {
     hardware_interface::CommandInterface::SharedPtr command;
     bool claimed = false;
     bool starting = false;
-    bool stopping = false;
+    unsigned stop_writes_remaining = 0;
   };
 
   absl::Status Initialize();
