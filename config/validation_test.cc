@@ -109,8 +109,6 @@ TEST(ValidationTest, MappingPreservesExactJointAndBoardNames) {
 TEST(ValidationTest, CoordinatedIdentitySurvivesDisplayRenameAndRequiresAnExactModelBinding) {
   auto cfg = ControlledArm();
   auto& joint = *cfg.mutable_robot()->mutable_joint_control()->mutable_joints(0);
-  joint.clear_id();
-  EXPECT_FALSE(ValidateConfig(cfg).ok());
   joint.set_id(UINT64_MAX);
   joint.set_model_joint_name("elbow");
   PhysicalLayout model;
@@ -122,7 +120,8 @@ TEST(ValidationTest, CoordinatedIdentitySurvivesDisplayRenameAndRequiresAnExactM
     joint.set_actuator_name(label);
     const auto mapping = ValidateAndResolveJointMapping(cfg, model);
     ASSERT_TRUE(mapping.ok()) << mapping.status();
-    const auto& resolved = mapping->joints.at(mapping->joint_index_by_id.at(UINT64_MAX));
+    const auto& resolved = mapping->joints.at(0);
+    EXPECT_EQ(resolved.actuator.id(), UINT64_MAX);
     EXPECT_EQ(resolved.actuator.actuator_name(), label);
     EXPECT_EQ(ModelJointName(resolved.actuator), "elbow");
     EXPECT_EQ(resolved.channel.index(), 1u);
@@ -204,7 +203,7 @@ TEST(ValidationTest, ResolvesOwnedBindingsInCommandOrderAcrossSharedAndVendorBoa
   control.mutable_joints()->SwapElements(0, 1);
   const auto reordered = ValidateAndResolveJointMapping(cfg, model);
   ASSERT_TRUE(reordered.ok()) << reordered.status();
-  EXPECT_EQ(reordered->joint_index_by_id.at(42), 0u);
+  EXPECT_EQ(reordered->joints.front().actuator.id(), 42u);
   EXPECT_EQ(reordered->joints.front().actuator.board_name(), "external");
   control.mutable_joints(0)->set_id(101);
   EXPECT_FALSE(ValidateConfig(cfg).ok());
@@ -218,13 +217,12 @@ TEST(ValidationTest, ResolvesOwnedBindingsInCommandOrderAcrossSharedAndVendorBoa
   EXPECT_EQ(external.type, robot::board::FEETECH_BUS);
   EXPECT_EQ(external.comm.serial_config().port(), "/offline/vendor");
   ASSERT_EQ(mapping->joints.size(), 3u);
-  ASSERT_EQ(mapping->joint_index_by_id.size(), 3u);
-  EXPECT_EQ(mapping->joint_index_by_id.at(101), 0u);
-  EXPECT_EQ(mapping->joint_index_by_id.at(42), 1u);
-  EXPECT_EQ(mapping->joint_index_by_id.at(307), 2u);
+  EXPECT_EQ(mapping->joints[0].actuator.id(), 101u);
+  EXPECT_EQ(mapping->joints[1].actuator.id(), 42u);
+  EXPECT_EQ(mapping->joints[2].actuator.id(), 307u);
   EXPECT_EQ(mapping->joints[0].actuator.actuator_name(), "elbow");
   EXPECT_EQ(mapping->joints[0].channel.index(), 1u);
-  const auto& resolved = mapping->joints.at(mapping->joint_index_by_id.at(42));
+  const auto& resolved = mapping->joints.at(1);
   EXPECT_EQ(resolved.actuator.actuator_name(), "wrist");
   EXPECT_EQ(resolved.actuator.board_name(), "external");
   EXPECT_EQ(resolved.channel.index(), 23u);
@@ -377,7 +375,10 @@ TEST(ValidationTest, JointControlAllowsOneOwnerForMultipleDistinctChannels) {
   ASSERT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
   second->set_id(control.joints(0).id());
   EXPECT_FALSE(ValidateConfig(cfg).ok());
-  second->set_id(202);
+  second->clear_id();
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  control.mutable_joints(0)->clear_id();
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
   second->set_model_joint_name("elbow");
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   second->clear_model_joint_name();

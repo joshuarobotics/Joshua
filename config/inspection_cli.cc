@@ -132,7 +132,10 @@ absl::StatusOr<Value> Devices(const config::Config& cfg, const std::string& id) 
   for (const auto& joint : cfg.robot().joint_control().joints()) {
     robot::action::SingleAction action;
     *action.mutable_actuator() = joint;
-    add("actuator", joint.actuator_name(), action, "joint:" + std::to_string(joint.id()));
+    add("actuator",
+        joint.actuator_name(),
+        action,
+        joint.id() ? "joint:" + std::to_string(joint.id()) : "");
   }
   if (!id.empty()) {
     if (total != 1)

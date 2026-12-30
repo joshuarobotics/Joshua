@@ -61,9 +61,7 @@ cc_library(
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
-        "@re2",
         "@ros2_deps//:hardware_interface",
-        "@ros2_deps//:rmw",
     ],
 )
 

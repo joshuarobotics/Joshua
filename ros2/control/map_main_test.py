@@ -1,5 +1,3 @@
-import fcntl
-import os
 import resource
 import signal
 import subprocess
@@ -13,7 +11,8 @@ class MapMainTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.directory = Path(directory.name)
+        self.root = Path(directory.name)
+        self.directory = self.root / "output"
         self.robot = self.directory / "robot.urdf"
         self.controllers = self.directory / "controllers.yaml"
         fixture = Path("ros2/control/testdata/arm")
@@ -24,22 +23,28 @@ class MapMainTest(unittest.TestCase):
             self.directory,
         ]
 
-    def assert_preserved(self, **kwargs):
-        original = {path: path.read_bytes() for path in self.directory.iterdir()}
+    def assert_failure(self, message, **kwargs):
         result = subprocess.run(self.command, capture_output=True, text=True, **kwargs)
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(
-            {path: path.read_bytes() for path in self.directory.iterdir()}, original
-        )
-        return result.stderr
+        self.assertIn(message, result.stderr)
+        self.assertFalse(list(self.root.glob(".joint-control-*")))
 
-    def test_rejects_hard_linked_outputs_before_overwriting_either_file(self):
+    def test_never_replaces_existing_destinations(self):
+        self.directory.mkdir()
+        self.assert_failure("new output directory")
         self.robot.write_text("original")
         self.controllers.hardlink_to(self.robot)
-        self.assertIn("distinct files", self.assert_preserved())
+        self.robot.chmod(0o444)
+        self.assert_failure("new output directory")
+        self.assertEqual(self.robot.read_text(), "original")
+        self.assertTrue(self.controllers.samefile(self.robot))
+        self.command[-1] = self.root / "link"
+        self.command[-1].symlink_to(self.directory)
+        self.assert_failure("new output directory")
+        self.assertTrue(self.command[-1].is_symlink())
 
     def test_vendor_lookup_preserves_equals_in_board_name(self):
-        preset = self.directory / "vendor.pbtxt"
+        preset = self.root / "vendor.pbtxt"
         preset.write_text(
             """
             robot {
@@ -58,7 +63,7 @@ class MapMainTest(unittest.TestCase):
                 update_rate_hz: 100
                 vendor_boards: "2nd arm=bus"
                 joints {
-                  id: 101 actuator_name: "wrist" board_name: "2nd arm=bus"
+                  actuator_name: "wrist" board_name: "2nd arm=bus"
                   motor_type: MOTOR_STS3215 operational_upper_limit: 2048
                   sts3215_config {}
                 }
@@ -68,44 +73,45 @@ class MapMainTest(unittest.TestCase):
         )
         self.command[1] = preset
         self.command.append("2nd arm=bus=vendor/Example")
+        self.assert_failure("Unsupported vendor plugin")
+        self.assertFalse(self.directory.exists())
+        self.command[-1] = "2nd arm=bus=mock_components/GenericSystem"
         subprocess.run(self.command, check=True)
-        self.assertIn("<plugin>vendor/Example</plugin>", self.robot.read_text())
+        self.assertIn(
+            "<plugin>mock_components/GenericSystem</plugin>", self.robot.read_text()
+        )
+        self.assertNotIn("/offline/vendor", self.robot.read_text())
         self.command.append("2nd arm=bus=vendor/Other")
-        self.assertIn("unique", self.assert_preserved())
-
-    def test_read_only_output_preserves_previous_pair_until_retry(self):
-        self.robot.write_text("old model")
-        self.controllers.write_text("old controllers")
-        for path in (self.robot, self.controllers):
-            with self.subTest(path=path):
-                path.chmod(0o444)
-                self.assertIn("read-only", self.assert_preserved())
-                path.chmod(0o640)
-        subprocess.run(self.command, check=True)
-        self.assertIn("<ros2_control", self.robot.read_text())
-        self.assertIn("controller_manager:", self.controllers.read_text())
-        for path in (self.robot, self.controllers):
-            self.assertEqual(path.stat().st_mode & 0o777, 0o640)
-        self.assertEqual(set(self.directory.iterdir()), {self.robot, self.controllers})
+        self.assert_failure("unique")
 
     def test_staging_failure_leaves_no_partial_outputs(self):
         def limit_file_size():
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
             resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
 
-        self.assertIn("Cannot stage", self.assert_preserved(preexec_fn=limit_file_size))
-        self.robot.write_text("old model")
-        self.controllers.write_text("old controllers")
-        self.assertIn("Cannot stage", self.assert_preserved(preexec_fn=limit_file_size))
-
-    def test_concurrent_writer_cannot_interleave_publication(self):
-        descriptor = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-            self.assertIn("Cannot lock", self.assert_preserved())
-        finally:
-            os.close(descriptor)
+        self.assert_failure("Cannot stage", preexec_fn=limit_file_size)
+        self.assertFalse(self.directory.exists())
+        self.command[-1] = str(self.directory) + "/"
         subprocess.run(self.command, check=True)
+        self.assertEqual(set(self.directory.iterdir()), {self.robot, self.controllers})
+
+    def test_concurrent_writers_publish_one_consistent_pair(self):
+        alternate = self.root / "alternate.pbtxt"
+        alternate.write_text(
+            self.command[1]
+            .read_text()
+            .replace("update_rate_hz: 100", "update_rate_hz: 250")
+        )
+        model = self.root / "alternate.urdf"
+        model.write_text(self.command[2].read_text().replace("mock_arm", "other_arm"))
+        other = [self.command[0], alternate, model, self.directory]
+        with subprocess.Popen(self.command) as first, subprocess.Popen(other) as second:
+            codes = [first.wait(), second.wait()]
+        self.assertCountEqual(codes, [0, 1])
+        name, rate = [("mock_arm", 100), ("other_arm", 250)][codes.index(0)]
+        self.assertIn(f'<robot name="{name}"', self.robot.read_text())
+        self.assertIn(f"update_rate: {rate}", self.controllers.read_text())
+        self.assertEqual(list(self.root.glob(".joint-control-*")), [])
 
 
 if __name__ == "__main__":

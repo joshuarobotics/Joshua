@@ -105,9 +105,10 @@ empty config.
 and offline `list_devices`/`describe_device` CLI operations inside Docker.
 Its metadata shares implementing factory tables and never invokes their
 creators. Device reports show declared configuration with compatibility and
-hardware readiness unverified. Coordinated joints use stable `joint:<id>`
-device IDs. Lookup also accepts `actuator:<name>` using the current display
-name. The inventory's 512-byte limit applies to the reported device ID.
+hardware readiness unverified. Look up any actuator by `actuator:<name>`
+using its current display name. Coordinated joints with a nonzero ID also
+accept `joint:<id>` and report that stable key in the inventory. The
+inventory's 512-byte limit applies to the reported device ID.
 A report retains the `actuator` kind and `configured.actuator` field,
 with no legacy node assignment. Legacy actions keep `actuator:<name>` IDs.
 For hardware models and historical test runs,
@@ -515,9 +516,9 @@ the board factory can open them directly.
 
 - `update_rate_hz` requests 1–1000 whole updates per second for the group.
   It does not establish a rate achievable on the physical bus.
-- Set a unique nonzero `id` on every coordinated actuator. Keep the ID stable
-  across renames and hardware changes. The ID is scoped to `joint_control`.
-  It is independent of the channel, servo ID and command order.
+- Omit `id` or leave it at zero unless a tool needs a stable inspection key
+  across renames. Nonzero IDs must be unique within `joint_control`. IDs
+  do not select the model joint, board, channel, servo or command order.
 - `actuator_name` is the display name. `model_joint_name` selects the exact
   model joint and defaults to `actuator_name` when omitted. Set it before
   renaming a display label to keep the binding. An explicit empty value is
@@ -550,8 +551,7 @@ types and limits against the supplied `PhysicalLayout`. Geometry stays in
 the model. The result owns its data and can outlive both inputs. It includes
 the group's requested rate, one entry per referenced board keyed by name
 (type, connection and owner), and each resolved actuator and channel in
-command order. `joint_index_by_id` maps actuator IDs to positions in this
-ordered vector. Each joint specifies its model type, command and state
+command order. Each joint specifies its model type, command and state
 interfaces, and operational limits in `capabilities.position_limits`.
 `ModelJointName` resolves the model binding for both validation and adapters.
 

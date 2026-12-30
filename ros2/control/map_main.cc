@@ -1,7 +1,7 @@
 #include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
+#include <stdio.h>
 
+#include <cerrno>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -11,7 +11,6 @@
 #include <map>
 #include <string>
 #include <system_error>
-#include <utility>
 
 #include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
@@ -23,86 +22,39 @@ namespace {
 
 namespace fs = std::filesystem;
 
-absl::Status StageFile(const fs::path& target,
-                       const fs::path& staged,
-                       const std::string& contents) {
-  const auto original = fs::status(target);
-  constexpr auto writes = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
-  if (fs::exists(original) &&
-      ((original.permissions() & writes) == fs::perms::none || access(target.c_str(), W_OK) != 0))
-    return absl::PermissionDeniedError("Cannot replace read-only output: " + target.string());
-  std::ofstream file(staged);
+absl::Status StageFile(const fs::path& path, const std::string& contents) {
+  std::ofstream file(path);
   file << contents;
   file.close();
-  if (!file) return absl::InternalError("Cannot stage output: " + target.string());
-  if (fs::exists(original))
-    fs::permissions(staged,
-                    original.permissions() &
-                        (fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all));
+  if (!file) return absl::InternalError("Cannot stage output: " + path.string());
   return absl::OkStatus();
 }
 
-absl::Status WriteArtifacts(const fs::path& dir,
-                            const fs::path& preset,
-                            const fs::path& model,
-                            const ros2_control_adapter::ControlDescription& output) {
-  fs::create_directories(dir);
-  const int fd = open(dir.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return absl::InternalError("Cannot open output directory: " + dir.string());
-  absl::Cleanup close_directory = [fd] { close(fd); };
-  if (flock(fd, LOCK_EX | LOCK_NB) != 0)
-    return absl::UnavailableError("Cannot lock output directory: " + dir.string());
-
-  const auto description = dir / "robot.urdf";
-  const auto parameters = dir / "controllers.yaml";
-  for (const auto& path : {description, parameters}) {
-    if (fs::is_symlink(path) ||
-        (fs::exists(path) && (!fs::is_regular_file(path) || fs::equivalent(path, preset) ||
-                              fs::equivalent(path, model))))
-      return absl::InvalidArgumentError("Invalid output path: " + path.string());
-  }
-  const bool replace = fs::exists(description);
-  if (replace && fs::exists(parameters) && fs::equivalent(description, parameters))
-    return absl::InvalidArgumentError("robot.urdf and controllers.yaml must be distinct files");
-
-  auto pattern = (dir / ".joint-control-XXXXXX").string();
+absl::Status WriteArtifacts(fs::path dir, const ros2_control_adapter::ControlDescription& output) {
+  if (dir.filename().empty()) dir = dir.parent_path();
+  const auto parent = dir.parent_path();
+  fs::create_directories(parent);
+  auto pattern = (parent / ".joint-control-XXXXXX").string();
   if (!mkdtemp(pattern.data()))
-    return absl::InternalError("Cannot stage control artifacts in " + dir.string());
+    return absl::ErrnoToStatus(errno, "Cannot stage control artifacts in " + parent.string());
   const fs::path staging(pattern);
   absl::Cleanup cleanup = [&staging] {
     std::error_code ignored;
     fs::remove_all(staging, ignored);
   };
-  const auto new_description = staging / description.filename();
-  const auto new_parameters = staging / parameters.filename();
-  const auto previous = staging / "previous.urdf";
-  ABSL_RETURN_IF_ERROR(StageFile(description, new_description, output.urdf));
-  ABSL_RETURN_IF_ERROR(StageFile(parameters, new_parameters, output.controllers_yaml));
-  if (replace) fs::create_hard_link(description, previous);
-  fs::rename(new_description, description);
-  std::error_code error;
-  fs::rename(new_parameters, parameters, error);
-  if (!error) return absl::OkStatus();
-
-  std::error_code rollback;
-  if (replace)
-    fs::rename(previous, description, rollback);
-  else
-    fs::remove(description, rollback);
-  if (rollback) {
-    std::move(cleanup).Cancel();
-    return absl::InternalError(
-        "Cannot publish controllers.yaml or restore robot.urdf. "
-        "Retained staging directory: " +
-        staging.string());
-  }
-  return absl::InternalError("Cannot publish controllers.yaml: " + error.message());
+  const auto files = staging / "output";
+  fs::create_directory(files);
+  ABSL_RETURN_IF_ERROR(StageFile(files / "robot.urdf", output.urdf));
+  ABSL_RETURN_IF_ERROR(StageFile(files / "controllers.yaml", output.controllers_yaml));
+  if (renameat2(AT_FDCWD, files.c_str(), AT_FDCWD, dir.c_str(), RENAME_NOREPLACE) != 0)
+    return absl::ErrnoToStatus(errno, "Cannot publish to new output directory " + dir.string());
+  return absl::OkStatus();
 }
 
 absl::Status Generate(int argc, char** argv) {
   if (argc < 4)
     return absl::InvalidArgumentError(
-        "Usage: map_joint_control PRESET MODEL.urdf OUTPUT_DIR [BOARD=VENDOR_PLUGIN ...]");
+        "Usage: map_joint_control PRESET MODEL.urdf NEW_OUTPUT_DIR [BOARD=VENDOR_PLUGIN ...]");
   if (!fs::is_regular_file(argv[1]) || !fs::is_regular_file(argv[2]))
     return absl::InvalidArgumentError("Preset and model must be regular files");
   ABSL_ASSIGN_OR_RETURN(auto config, config::config_util::LoadConfig(argv[1]));
@@ -118,7 +70,7 @@ absl::Status Generate(int argc, char** argv) {
       return absl::InvalidArgumentError("Expected unique BOARD=VENDOR_PLUGIN arguments");
   }
   ABSL_ASSIGN_OR_RETURN(auto output, ros2_control_adapter::MapJointControl(config, urdf, plugins));
-  return WriteArtifacts(argv[3], argv[1], argv[2], output);
+  return WriteArtifacts(fs::absolute(argv[3]), output);
 }
 
 }  // namespace

@@ -399,6 +399,7 @@ absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
   ResolvedJointMapping mapping;
   mapping.update_rate_hz = control.update_rate_hz();
   mapping.joints.reserve(control.joints_size());
+  std::set<uint64_t> ids;
   std::set<std::string> display_names;
   std::set<std::string> model_names;
   std::map<std::string, const robot::board::Board*> source_boards;
@@ -406,10 +407,7 @@ absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
   for (const auto& joint : control.joints()) {
     const auto& name = joint.actuator_name();
     const auto& board_name = joint.board_name();
-    if (!joint.id())
-      return absl::InvalidArgumentError(
-          absl::StrCat("joint_control.joints[", mapping.joints.size(), "].id must be nonzero"));
-    if (!mapping.joint_index_by_id.emplace(joint.id(), mapping.joints.size()).second)
+    if (joint.id() && !ids.insert(joint.id()).second)
       return absl::InvalidArgumentError(absl::StrCat("Duplicate joint_control id: ", joint.id()));
     if (!IsMappingName(name))
       return absl::InvalidArgumentError(

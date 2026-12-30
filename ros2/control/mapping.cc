@@ -1,24 +1,19 @@
 #include "ros2/control/mapping.h"
 
-#include <algorithm>
+#include <cstddef>
 #include <exception>
 #include <map>
 #include <set>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "absl/status/status.h"
-#include "absl/strings/ascii.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_replace.h"
 #include "config/validation.h"
 #include "hardware_interface/component_parser.hpp"
-#include "re2/re2.h"
-#include "rmw/validate_full_topic_name.h"
-#include "rmw/validate_node_name.h"
 #include "tinyxml2.h"
 #include "utils/status_macros.h"
 
@@ -78,36 +73,17 @@ XMLElement* Param(XMLElement* parent, const char* name) {
   return param;
 }
 
-absl::Status AddVendorBoardParameters(XMLElement* hardware,
-                                      const std::string& name,
-                                      const config::ResolvedControlBoard& board) {
-  if (board.type != robot::board::FEETECH_BUS)
-    return absl::InvalidArgumentError("Unsupported vendor board: " + name);
+absl::Status ValidateVendorMock(const config::ResolvedControlBoard& board,
+                                const config::ResolvedControlJoint& joint) {
   const auto& serial = board.comm.serial_config();
-  if (RE2::PartialMatch(serial.port(), "^ | $|[[:cntrl:]]"))
-    return absl::InvalidArgumentError(
-        "Vendor board " + name +
-        " port requires a path without surrounding spaces or control characters");
   if (serial.post_open_settle_ms() || serial.has_io_policy())
-    return absl::InvalidArgumentError("Vendor board " + name +
-                                      " does not support post_open_settle_ms or io_policy");
-  Param(hardware, "port")->SetText(serial.port().c_str());
-  Param(hardware, "baudrate")->SetText(serial.baudrate());
-  return absl::OkStatus();
-}
-
-absl::Status AddVendorJointParameters(XMLElement* element,
-                                      const config::ResolvedControlJoint& joint) {
-  const auto& name = joint.actuator.actuator_name();
-  if (joint.actuator.motor_type() != robot::action::MOTOR_STS3215)
-    return absl::InvalidArgumentError("Unsupported vendor joint: " + name);
+    return absl::InvalidArgumentError("Vendor mock cannot represent serial timing settings for " +
+                                      joint.actuator.board_name());
   const auto& servo = joint.actuator.sts3215_config();
   if (servo.hold_position_on_enable() || servo.move_speed() || servo.idle_position() ||
       joint.channel.servo_bus().move_time_ms())
-    return absl::InvalidArgumentError(
-        "Vendor joint " + name +
-        " does not support hold_position_on_enable, move_speed, idle_position or move_time_ms");
-  Param(element, "servo_id")->SetText(joint.channel.servo_bus().servo_id());
+    return absl::InvalidArgumentError("Vendor mock cannot represent motion settings for " +
+                                      joint.actuator.actuator_name());
   return absl::OkStatus();
 }
 
@@ -119,46 +95,16 @@ absl::StatusOr<const char*> InterfaceName(config::JointInterface interface) {
   return absl::InvalidArgumentError("Unsupported joint interface");
 }
 
-std::string HardwareSystemName(const std::string& board, std::set<std::string>& node_names) {
-  constexpr std::string_view kParameterService = "/set_parameters_atomically";
-  constexpr auto kMaxLength = std::min<size_t>(
-      RMW_NODE_NAME_MAX_NAME_LENGTH, (RMW_TOPIC_MAX_NAME_LENGTH)-1 - kParameterService.size());
-  static const RE2 invalid_node_character("[^A-Za-z0-9_]");
-  auto base = board;
-  RE2::GlobalReplace(&base, invalid_node_character, "_");
-  if (absl::ascii_isdigit(base.front())) base.insert(0, "board_");
-  auto name = base.substr(0, kMaxLength);
-  for (int index = 2; !node_names.insert(absl::AsciiStrToLower(name)).second; ++index) {
-    const auto suffix = absl::StrCat("_", index);
-    name = base.substr(0, kMaxLength - suffix.size()) + suffix;
-  }
-  return name;
-}
-
-absl::StatusOr<XMLElement*> AddBoard(XMLElement* robot,
-                                     const std::string& name,
-                                     const config::ResolvedControlBoard& board,
-                                     std::set<std::string>& node_names,
-                                     const std::map<std::string, std::string>& vendor_plugins) {
+XMLElement* AddBoard(XMLElement* robot,
+                     const std::string& name,
+                     std::size_t index,
+                     const std::string& plugin) {
   auto* system = robot->InsertNewChildElement("ros2_control");
-  system->SetAttribute("name", HardwareSystemName(name, node_names).c_str());
+  system->SetAttribute("name", absl::StrCat("joshua_board_", index).c_str());
   system->SetAttribute("type", "system");
   auto* hardware = system->InsertNewChildElement("hardware");
-  auto* plugin = hardware->InsertNewChildElement("plugin");
-  if (board.owner == config::ControlBoardOwner::kVendor) {
-    const auto vendor = vendor_plugins.find(name);
-    if (vendor == vendor_plugins.end() ||
-        !RE2::FullMatch(vendor->second, "[A-Za-z_][A-Za-z0-9_./:-]*") ||
-        vendor->second == kBoardPlugin || vendor->second == kMockPlugin)
-      return absl::InvalidArgumentError("Missing or invalid vendor plugin for " + name);
-    plugin->SetText(vendor->second.c_str());
-    ABSL_RETURN_IF_ERROR(AddVendorBoardParameters(hardware, name, board));
-  } else if (board.type == robot::board::MOCK) {
-    plugin->SetText(kMockPlugin);
-  } else {
-    plugin->SetText(kBoardPlugin);
-    Param(hardware, "board_name")->SetText(name.c_str());
-  }
+  hardware->InsertNewChildElement("plugin")->SetText(plugin.c_str());
+  Param(hardware, "board_name")->SetText(name.c_str());
   return system;
 }
 
@@ -176,13 +122,14 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
     const auto board = mapping.boards.find(name);
     if (board == mapping.boards.end() || board->second.owner != config::ControlBoardOwner::kVendor)
       return absl::InvalidArgumentError("Unexpected vendor plugin for " + name);
+    if (plugin != kMockPlugin)
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Unsupported vendor plugin for ", name, ". Only ", kMockPlugin, " is supported offline"));
   }
 
   const auto command_type = mapping.joints.front().capabilities.command;
   ABSL_ASSIGN_OR_RETURN(auto command_name, InterfaceName(command_type));
   std::map<std::string, XMLElement*> systems;
-  std::set<std::string> node_names = {
-      "controller_manager", "joint_state_broadcaster", "position_controller"};
   std::map<std::string, XMLElement*> mock_positions;
   std::vector<std::string> names;
   for (const auto& joint : mapping.joints) {
@@ -193,16 +140,19 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
       return absl::InvalidArgumentError(
           "The forward controller requires a common command interface");
     ABSL_ASSIGN_OR_RETURN(auto state_name, InterfaceName(joint.capabilities.state));
-    auto& system = systems[board_name];
-    if (!system) {
-      ABSL_ASSIGN_OR_RETURN(
-          system, AddBoard(document.RootElement(), board_name, board, node_names, vendor_plugins));
+    std::string plugin = board.type == robot::board::MOCK ? kMockPlugin : kBoardPlugin;
+    if (board.owner == config::ControlBoardOwner::kVendor) {
+      const auto choice = vendor_plugins.find(board_name);
+      if (choice == vendor_plugins.end())
+        return absl::InvalidArgumentError("Missing vendor plugin for " + board_name);
+      plugin = choice->second;
+      ABSL_RETURN_IF_ERROR(ValidateVendorMock(board, joint));
     }
+    auto& system = systems[board_name];
+    if (!system) system = AddBoard(document.RootElement(), board_name, systems.size(), plugin);
     auto* element = system->InsertNewChildElement("joint");
     element->SetAttribute("name", name.c_str());
     Param(element, "channel")->SetText(joint.channel.index());
-    if (board.owner == config::ControlBoardOwner::kVendor)
-      ABSL_RETURN_IF_ERROR(AddVendorJointParameters(element, joint));
     auto* command = element->InsertNewChildElement("command_interface");
     command->SetAttribute("name", command_name);
     const auto& range = joint.capabilities.position_limits;
@@ -210,7 +160,7 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
     Param(command, "max")->SetText(range.upper_rad);
     auto* state = element->InsertNewChildElement("state_interface");
     state->SetAttribute("name", state_name);
-    if (board.type == robot::board::MOCK) {
+    if (plugin == kMockPlugin) {
       auto* initial = Param(state, "initial_value");
       initial->SetText(range.lower_rad);
       mock_positions.emplace(name, initial);

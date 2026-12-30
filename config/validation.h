@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -45,7 +44,6 @@ struct ResolvedJointMapping {
   uint32_t update_rate_hz = 0;
   std::map<std::string, ResolvedControlBoard> boards;
   std::vector<ResolvedControlJoint> joints;
-  std::map<uint64_t, std::size_t> joint_index_by_id;
 };
 
 const std::string& ModelJointName(const robot::action::Actuator& actuator);

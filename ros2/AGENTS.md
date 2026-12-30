@@ -70,7 +70,11 @@ The renderer receives the resolved mapping, URDF document and explicit
 vendor plugin choices. Board and channel lookup stays in Joshua validation.
 
 Generate both artifacts from the [mock preset](control/testdata/arm.pbtxt)
-and [model](control/testdata/arm.urdf) from the repository root.
+and [model](control/testdata/arm.urdf) from the repository root. Choose a
+**new** output directory on each run. The example uses `dist/ctrl02`.
+The CLI stages both files beside the destination and publishes them in one
+Linux directory rename. If the destination already exists, even as an empty
+directory or a symlink, generation fails and leaves it intact.
 
 ```bash
 docker compose build build-control-u24-x86
@@ -82,51 +86,35 @@ docker compose run --rm build-control-u24-x86 bazel run \
   /workspace/ros2/control/testdata/arm.urdf /workspace/dist/ctrl02
 ```
 
-`robot.urdf` adds one system per referenced board. Each joint carries its
-channel and exports position commands and state in radians. The adapter
-translates the resolved interfaces to ROS names and emits the validated
-limits directly. The forward controller requires one common command
-interface. Keep vendor parameter checks and emission together in the
-vendor board and joint helpers. The output passes the Jazzy hardware
-description parser before generation succeeds.
+`robot.urdf` adds one system per referenced board. The adapter numbers the
+systems `joshua_board_1`, `joshua_board_2` and so on in order of first use.
+These short ROS names can change when the group is reordered. Use the exact
+`board_name` parameter and joint `channel` for the hardware binding.
+The URDF and controller YAML use the resolved model joint names. In the
+example, `Wrist (Motor #2)` explicitly selects `wrist`, while `elbow` uses
+its own name. Neither joint needs a numeric actuator ID.
 
-Jazzy derives a ROS node name from each system name. The adapter keeps ASCII
-letters, digits and underscores, replaces every other character with an
-underscore and prefixes a leading digit with `board_`. For example,
-`2nd-arm.bus` becomes `board_2nd_arm_bus`.
-In first joint order it appends `_2`, `_3` and so on to avoid case-insensitive
-collisions with earlier systems, the manager and the two controllers.
-It allows room for the suffix and the default parameter service names in
-the root namespace. Deployments with a custom namespace must also allow
-room for that prefix.
-Joshua's `board_name` and vendor plugin arguments keep the original spelling.
-The CLI splits `BOARD=package/Class` at the last equals sign, so a board
-named `arm=left` uses `arm=left=package/Class`. Quote the whole argument
-in the shell when needed. URDF and controller YAML use the exact model
-joint names resolved by Joshua in preset order. In the mock preset, ID
-`202` has the display name `Wrist (Motor #2)` and binds to `wrist`.
-ID `101` uses `elbow` for both. Changing the wrist display name leaves
-both files unchanged.
-
-A controlled joint may have at most one URDF `safety_controller`. Its
-soft limits must overlap the configured position range. Each mock joint starts at the
-lower end of that overlap, or at its operational lower limit when there
-are no soft limits. Physical systems supply their own measured positions.
+Each joint exports position commands and state in radians. Command limits
+come from the validated mapping. A controlled joint may have at most one
+URDF `safety_controller`. Its soft limits must overlap the operational
+range. Each mock joint starts at the lower end of that overlap or at the
+operational lower limit when there are no soft limits. Physical systems
+supply their own measured positions.
 
 | Bus owner | Hardware declaration |
 |---|---|
-| Mock | `mock_components/GenericSystem` with no device endpoint |
-| Joshua Feetech | `joshua_control/BoardSystem` with `board_name` referencing the preset |
-| External Feetech | Append one `BOARD=package/Class` argument per vendor board. The class must accept `port`, `baudrate` and per-joint `servo_id` in addition to `channel`. |
+| Mock | `mock_components/GenericSystem` |
+| Joshua Feetech | `joshua_control/BoardSystem` referencing the preset by `board_name` |
+| External | Explicit offline test double only. Append `BOARD=mock_components/GenericSystem` for each entry in `vendor_boards`. |
 
-The external Feetech mapping supports only the connection and joint metadata
-above and the position interfaces. Use a port without leading or trailing
-spaces or control characters so the XML and ROS parsers preserve its exact
-path. It rejects a nonzero `post_open_settle_ms`,
-an explicit `io_policy`, and mapped servos with `hold_position_on_enable`
-enabled or a nonzero `move_speed`, `idle_position` or `move_time_ms`. These
-settings require an implementation that can honor them. Joshua-owned boards
-retain their full configuration in the preset.
+For example, quote `'arm=left=mock_components/GenericSystem'` for a vendor
+board named `arm=left`. The CLI splits at the last equals sign. Missing,
+duplicate, extra or unsupported plugin selections fail. The external mock
+reserves the configured bus during validation and emits no serial endpoint
+or servo settings. It rejects nonzero `post_open_settle_ms`, explicit
+`io_policy`, enabled `hold_position_on_enable` and nonzero `move_speed`,
+`idle_position` or `move_time_ms`. A physical vendor plugin needs its own
+translation for device parameters, units and limits in this adapter.
 
 `controllers.yaml` sets the Controller Manager rate in Hz and declares the
 [joint state broadcaster](https://control.ros.org/jazzy/doc/ros2_controllers/joint_state_broadcaster/doc/userdoc.html)
@@ -134,20 +122,10 @@ and [forward command controller](https://control.ros.org/jazzy/doc/ros2_controll
 for position. The command array follows preset order, including across
 boards. Regenerate both files after editing the preset or model.
 
-The generator locks the output directory against other generator runs and
-stages both files there. Existing outputs must be writable, distinct regular
-files. If publishing the YAML fails, the generator restores the previous
-URDF or removes the newly created one. A failed rollback reports the
-retained staging directory for recovery. Read both outputs only after a
-successful run. The two file replacements are separate operations, so a
-concurrent reader or an interruption between them can see a mixed pair.
-
-This command performs offline configuration only. It does not install or
-load hardware or controller plugins, probe devices or launch the manager.
-The Joshua board class is a declaration for the adapter. A vendor class is
-an explicit backend dependency whose availability and compatibility require
-separate verification. Run `./scripts/ros2_control_package_test.sh` to check
-the mapping with the Jazzy URDF and ROS parameter parsers.
+The generator checks the description with the Jazzy parser. It does not
+load plugins, probe devices or launch the manager. The Joshua board class
+is a declaration for the adapter. Run `./scripts/ros2_control_package_test.sh`
+to check the mapping with the Jazzy URDF and ROS parameter parsers.
 
 ## Component source layout and shared utilities
 

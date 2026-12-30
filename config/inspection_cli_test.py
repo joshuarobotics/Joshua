@@ -97,6 +97,16 @@ class InspectionCliTest(unittest.TestCase):
             self.assertNotIn("node", device["configured"])
         self.assertEqual(self.inspect(PRESET, "actuator:missing", "NOT_FOUND"), {})
 
+    def test_coordinated_joints_without_ids_use_their_names(self):
+        preset = PRESET.replace("id: 18446744073709551615", "").replace(
+            "id: 101", "id: 0"
+        )
+        devices = {d["device_id"]: d for d in self.inspect(preset)["devices"]}
+        for name in ("Wrist #2", "elbow"):
+            key = "actuator:" + name
+            self.assertEqual(self.inspect(preset, key)["device"], devices[key])
+        self.assertEqual(self.inspect(preset, "joint:0", "NOT_FOUND"), {})
+
     def test_coordinated_id_survives_rename_and_numeric_names(self):
         preset = PRESET.replace("Wrist #2", "101")
         key = "joint:18446744073709551615"

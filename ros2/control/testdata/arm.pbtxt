@@ -9,7 +9,6 @@ robot {
   joint_control {
     update_rate_hz: 100
     joints {
-      id: 202
       actuator_name: "Wrist (Motor #2)"
       model_joint_name: "wrist"
       motor_type: MOTOR_STS3215
@@ -20,7 +19,6 @@ robot {
       sts3215_config { move_speed: 100 }
     }
     joints {
-      id: 101
       actuator_name: "elbow"
       motor_type: MOTOR_STS3215
       board_name: "arm_bus"

@@ -62,6 +62,8 @@ class MappingTest : public ::testing::Test {
     return values;
   }
 
+  std::map<std::string, std::string> vendor_plugins = {
+      {"vendor_bus", "mock_components/GenericSystem"}};
   config::Config cfg;
   std::string model;
 };
@@ -78,7 +80,8 @@ TEST_F(MappingTest, ProducesRepeatableSharedSystemAndOrderedControllerParameters
   const auto systems = hardware_interface::parse_control_resources_from_urdf(mapped->urdf);
   ASSERT_EQ(systems.size(), 1u);
   const auto& system = systems.front();
-  EXPECT_EQ(system.name, "arm_bus");
+  EXPECT_EQ(system.name, "joshua_board_1");
+  EXPECT_EQ(system.hardware_parameters.at("board_name"), "arm_bus");
   EXPECT_EQ(system.hardware_plugin_name, "mock_components/GenericSystem");
   ASSERT_EQ(system.joints.size(), 2u);
   EXPECT_EQ(system.joints[0].name, "wrist");
@@ -110,6 +113,7 @@ TEST_F(MappingTest, LabelChangesLeaveExplicitModelBindingsAndArtifactsIntact) {
   const auto initial = MapJointControl(cfg, model);
   ASSERT_TRUE(initial.ok()) << initial.status();
   auto& control = *cfg.mutable_robot()->mutable_joint_control();
+  control.mutable_joints(0)->set_id(202);
   control.mutable_joints(0)->set_actuator_name("Left / 手首's #2");
   const auto renamed = MapJointControl(cfg, model);
   ASSERT_TRUE(renamed.ok()) << renamed.status();
@@ -138,36 +142,6 @@ TEST_F(MappingTest, PreservesJointNamesInUrdfAndRosParameters) {
   const auto values = ControllerParameters(*mapped);
   EXPECT_EQ(values.at("/position_controller/joints").as_string_array(),
             (std::vector<std::string>{wrist, elbow}));
-}
-
-TEST_F(MappingTest, ConvertsOnlyTheHardwareSystemNameToARosIdentifier) {
-  UseTwoBuses();
-  auto& robot = *cfg.mutable_robot();
-  auto& control = *robot.mutable_joint_control();
-  const std::string first = "2nd-arm.bus";
-  const std::string second = "2nd arm/bus";
-  robot.mutable_boards(0)->set_name(first);
-  control.mutable_joints(0)->set_board_name(first);
-  robot.mutable_boards(1)->set_name(second);
-  control.mutable_joints(1)->set_board_name(second);
-  control.set_vendor_boards(0, second);
-  const auto output = MapJointControl(cfg, model, {{second, "vendor/Example"}});
-  ASSERT_TRUE(output.ok()) << output.status();
-  const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
-  EXPECT_EQ(systems.at(0).name, "board_2nd_arm_bus");
-  EXPECT_EQ(systems.at(1).name, "board_2nd_arm_bus_2");
-  EXPECT_EQ(systems.at(0).hardware_parameters.at("board_name"), first);
-  EXPECT_EQ(systems.at(1).hardware_plugin_name, "vendor/Example");
-  const std::string special = "左 & <arm> '2'";
-  robot.mutable_boards(0)->set_name(special);
-  control.mutable_joints(0)->set_board_name(special);
-  const auto other = MapJointControl(cfg, model, {{second, "vendor/Example"}});
-  ASSERT_TRUE(other.ok()) << other.status();
-  const auto parsed = hardware_interface::parse_control_resources_from_urdf(other->urdf);
-  EXPECT_EQ(parsed.at(0).hardware_parameters.at("board_name"), special);
-  int validation;
-  ASSERT_EQ(rmw_validate_node_name(parsed.at(0).name.c_str(), &validation, nullptr), RMW_RET_OK);
-  EXPECT_EQ(validation, RMW_NODE_NAME_VALID);
 }
 
 TEST_F(MappingTest, KeepsModelGeometryAndRejectsIncompatibleDescriptions) {
@@ -234,51 +208,38 @@ TEST_F(MappingTest, ChecksEffectiveSoftLimitsAndStartsMockInsideTheOverlap) {
   EXPECT_FALSE(MapJointControl(cfg, model).ok());
 }
 
-TEST_F(MappingTest, HardwareNodeNamesAreValidAndDistinctWithoutChangingBoardIdentity) {
+TEST_F(MappingTest, HardwareNodeNamesAreDistinctAndIndependentOfBoardNames) {
   UseTwoBuses();
   auto& robot = *cfg.mutable_robot();
   auto& control = *robot.mutable_joint_control();
-  robot.mutable_boards(0)->set_name("arm-bus");
-  control.mutable_joints(0)->set_board_name("arm-bus");
-  robot.mutable_boards(1)->set_name("Arm.bus");
-  control.mutable_joints(1)->set_board_name("Arm.bus");
-  control.set_vendor_boards(0, "Arm.bus");
-  const auto output = MapJointControl(cfg, model, {{"Arm.bus", "vendor/Example"}});
-  ASSERT_TRUE(output.ok()) << output.status();
-  const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
-  ASSERT_EQ(systems.size(), 2u);
-  EXPECT_EQ(systems[0].name, "arm_bus");
-  EXPECT_EQ(systems[1].name, "Arm_bus_2");
-  EXPECT_EQ(systems[0].hardware_parameters.at("board_name"), "arm-bus");
-  EXPECT_EQ(systems[1].hardware_plugin_name, "vendor/Example");
-  for (const auto& system : systems)
-    EXPECT_TRUE(system.joints.at(0).state_interfaces.at(0).initial_value.empty());
-}
-
-TEST_F(MappingTest, LongBoardNamesLeaveRoomForUniqueHardwareNodeSuffixes) {
-  UseTwoBuses();
-  auto& robot = *cfg.mutable_robot();
-  auto& control = *robot.mutable_joint_control();
-  const std::string first(RMW_NODE_NAME_MAX_NAME_LENGTH + 1, 'a');
-  const std::string second(RMW_NODE_NAME_MAX_NAME_LENGTH, 'A');
-  robot.mutable_boards(0)->set_name(first);
-  control.mutable_joints(0)->set_board_name(first);
-  robot.mutable_boards(1)->set_name(second);
-  control.mutable_joints(1)->set_board_name(second);
-  control.set_vendor_boards(0, second);
-  const auto output = MapJointControl(cfg, model, {{second, "vendor/Example"}});
-  ASSERT_TRUE(output.ok()) << output.status();
-  const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
-  ASSERT_EQ(systems.size(), 2u);
-  EXPECT_EQ(systems[0].hardware_parameters.at("board_name"), first);
-  EXPECT_EQ(systems[1].name, second.substr(0, systems[0].name.size() - 2) + "_2");
-  for (const auto& system : systems) {
-    int validation;
-    ASSERT_EQ(rmw_validate_node_name(system.name.c_str(), &validation, nullptr), RMW_RET_OK);
-    EXPECT_EQ(validation, RMW_NODE_NAME_VALID);
-    const auto service = "/" + system.name + "/set_parameters_atomically";
-    ASSERT_EQ(rmw_validate_full_topic_name(service.c_str(), &validation, nullptr), RMW_RET_OK);
-    EXPECT_EQ(validation, RMW_TOPIC_VALID);
+  control.clear_vendor_boards();
+  const std::vector<std::string> names = {"controller_manager",
+                                          "2nd-arm.bus",
+                                          "2nd arm/bus",
+                                          "左 & <arm> '2'",
+                                          std::string(RMW_NODE_NAME_MAX_NAME_LENGTH + 1, 'a')};
+  for (size_t i = 1; i < names.size(); ++i) {
+    for (int board = 0; board < 2; ++board) {
+      robot.mutable_boards(board)->set_name(names[i - 1 + board]);
+      control.mutable_joints(board)->set_board_name(names[i - 1 + board]);
+    }
+    const auto output = MapJointControl(cfg, model);
+    ASSERT_TRUE(output.ok()) << output.status();
+    const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
+    ASSERT_EQ(systems.size(), 2u);
+    EXPECT_EQ(systems[0].name, "joshua_board_1");
+    EXPECT_EQ(systems[1].name, "joshua_board_2");
+    for (size_t board = 0; board < systems.size(); ++board) {
+      const auto& system = systems[board];
+      EXPECT_EQ(system.hardware_parameters.at("board_name"), names[i - 1 + board]);
+      EXPECT_TRUE(system.joints.at(0).state_interfaces.at(0).initial_value.empty());
+      int validation;
+      ASSERT_EQ(rmw_validate_node_name(system.name.c_str(), &validation, nullptr), RMW_RET_OK);
+      EXPECT_EQ(validation, RMW_NODE_NAME_VALID);
+      const auto service = "/" + system.name + "/set_parameters_atomically";
+      ASSERT_EQ(rmw_validate_full_topic_name(service.c_str(), &validation, nullptr), RMW_RET_OK);
+      EXPECT_EQ(validation, RMW_TOPIC_VALID);
+    }
   }
 }
 
@@ -315,7 +276,7 @@ TEST_F(MappingTest, RejectsUnrepresentedVendorSettingsWithoutRestrictingJoshua) 
   auto& serial = *vendor.mutable_comm()->mutable_serial_config();
   auto& channel = *vendor.mutable_channels(0)->mutable_servo_bus();
   auto& motor = *robot.mutable_joint_control()->mutable_joints(1)->mutable_sts3215_config();
-  const auto map = [&] { return MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}}); };
+  const auto map = [&] { return MapJointControl(cfg, model, vendor_plugins); };
   ASSERT_TRUE(map().ok());
   serial.set_post_open_settle_ms(2000);
   EXPECT_FALSE(map().ok());
@@ -340,53 +301,44 @@ TEST_F(MappingTest, RejectsUnrepresentedVendorSettingsWithoutRestrictingJoshua) 
   EXPECT_TRUE(joshua.ok()) << joshua.status();
 }
 
-TEST_F(MappingTest, VendorPortSurvivesTheHardwareParserExactly) {
-  UseTwoBuses();
-  auto* serial = cfg.mutable_robot()->mutable_boards(1)->mutable_comm()->mutable_serial_config();
-  const auto map = [&] { return MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}}); };
-  for (const char* path :
-       {"/offline/joshua ", " /offline/joshua", "/offline/a\rb", "/offline/a\tb"}) {
-    serial->set_port(path);
-    const auto mapped = map();
-    ASSERT_FALSE(mapped.ok()) << path;
-    EXPECT_NE(mapped.status().message().find("port"), std::string::npos);
-  }
-  serial->set_port("/offline/arm & gripper");
-  const auto mapped = map();
-  ASSERT_TRUE(mapped.ok()) << mapped.status();
-  const auto systems = hardware_interface::parse_control_resources_from_urdf(mapped->urdf);
-  ASSERT_EQ(systems.size(), 2u);
-  EXPECT_EQ(systems[1].hardware_parameters.at("port"), serial->port());
-}
-
-TEST_F(MappingTest, SeparatesJoshuaAndVendorBusOwnershipWithoutOpeningPorts) {
+TEST_F(MappingTest, RequiresAnExplicitMockForEachVendorWithoutExportingDeviceSettings) {
   UseTwoBuses();
   EXPECT_FALSE(MapJointControl(cfg, model).ok());
-  EXPECT_FALSE(MapJointControl(cfg, model, {{"arm_bus", "vendor/Example"}}).ok());
-  EXPECT_FALSE(
-      MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}, {"arm_bus", "vendor/Other"}})
-          .ok());
-  EXPECT_FALSE(MapJointControl(cfg, model, {{"vendor_bus", "joshua_control/BoardSystem"}}).ok());
-  EXPECT_FALSE(MapJointControl(cfg, model, {{"vendor_bus", "mock_components/GenericSystem"}}).ok());
-  EXPECT_FALSE(MapJointControl(cfg, model, {{"vendor_bus", "bad</plugin>"}}).ok());
-  auto mapped = MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}});
+  EXPECT_FALSE(MapJointControl(cfg, model, {{"arm_bus", "mock_components/GenericSystem"}}).ok());
+  for (const auto* plugin : {"vendor/Example", "joshua_control/BoardSystem", "bad</plugin>"})
+    EXPECT_FALSE(MapJointControl(cfg, model, {{"vendor_bus", plugin}}).ok());
+  vendor_plugins.emplace("unused", "mock_components/GenericSystem");
+  EXPECT_FALSE(MapJointControl(cfg, model, vendor_plugins).ok());
+  vendor_plugins.erase("unused");
+  const auto mapped = MapJointControl(cfg, model, vendor_plugins);
   ASSERT_TRUE(mapped.ok()) << mapped.status();
   const auto systems = hardware_interface::parse_control_resources_from_urdf(mapped->urdf);
   ASSERT_EQ(systems.size(), 2u);
   EXPECT_EQ(systems[0].hardware_plugin_name, "joshua_control/BoardSystem");
   EXPECT_EQ(systems[0].hardware_parameters.at("board_name"), "arm_bus");
-  EXPECT_EQ(systems[0].hardware_parameters.count("port"), 0u);
-  EXPECT_EQ(systems[1].hardware_plugin_name, "vendor/Example");
-  EXPECT_EQ(systems[1].hardware_parameters.at("port"), "/offline/vendor&test");
-  EXPECT_EQ(systems[1].hardware_parameters.at("baudrate"), "1000000");
+  EXPECT_EQ(systems[1].hardware_plugin_name, "mock_components/GenericSystem");
+  EXPECT_EQ(systems[1].hardware_parameters.at("board_name"), "vendor_bus");
+  EXPECT_EQ(mapped->urdf.find("/offline/"), std::string::npos);
   ASSERT_EQ(systems[1].joints.size(), 1u);
-  EXPECT_EQ(systems[1].joints[0].parameters.at("servo_id"), "11");
-  cfg.mutable_robot()->mutable_boards(1)->mutable_comm()->mutable_serial_config()->set_port(
-      "/offline/joshua");
-  EXPECT_FALSE(MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}}).ok());
+  const auto& joint = systems[1].joints.front();
+  EXPECT_EQ(joint.parameters.count("servo_id"), 0u);
+  EXPECT_EQ(joint.state_interfaces.at(0).initial_value, joint.command_interfaces.at(0).min);
 }
 
-TEST_F(MappingTest, EmitsSharedVendorChannelsInPresetOrderWithIndependentServoIds) {
+TEST_F(MappingTest, EachExternalBoardRequiresItsOwnSelectionAndExclusiveBus) {
+  UseTwoBuses();
+  auto& control = *cfg.mutable_robot()->mutable_joint_control();
+  control.add_vendor_boards("arm_bus");
+  control.mutable_joints(0)->mutable_sts3215_config()->clear_move_speed();
+  EXPECT_FALSE(MapJointControl(cfg, model, vendor_plugins).ok());
+  vendor_plugins.emplace("arm_bus", "mock_components/GenericSystem");
+  ASSERT_TRUE(MapJointControl(cfg, model, vendor_plugins).ok());
+  cfg.mutable_robot()->mutable_boards(1)->mutable_comm()->mutable_serial_config()->set_port(
+      "/offline/joshua");
+  EXPECT_FALSE(MapJointControl(cfg, model, vendor_plugins).ok());
+}
+
+TEST_F(MappingTest, EmitsOneMockPerVendorBoardInPresetOrder) {
   UseTwoBuses();
   auto& robot = *cfg.mutable_robot();
   auto& control = *robot.mutable_joint_control();
@@ -398,18 +350,17 @@ TEST_F(MappingTest, EmitsSharedVendorChannelsInPresetOrderWithIndependentServoId
   auto& channel = *robot.mutable_boards(1)->mutable_channels(1);
   channel.set_index(27);
   channel.mutable_servo_bus()->set_servo_id(7);
-  const auto map = [&] { return MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}}); };
+  const auto map = [&] { return MapJointControl(cfg, model, vendor_plugins); };
   const auto output = map();
   ASSERT_TRUE(output.ok()) << output.status();
   const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
   ASSERT_EQ(systems.size(), 1u);
-  EXPECT_EQ(systems[0].name, "vendor_bus");
+  EXPECT_EQ(systems[0].hardware_parameters.at("board_name"), "vendor_bus");
   ASSERT_EQ(systems[0].joints.size(), 2u);
   EXPECT_EQ(systems[0].joints[0].name, "wrist");
   EXPECT_EQ(systems[0].joints[0].parameters.at("channel"), "27");
-  EXPECT_EQ(systems[0].joints[0].parameters.at("servo_id"), "7");
   EXPECT_EQ(systems[0].joints[1].name, "elbow");
-  EXPECT_EQ(systems[0].joints[1].parameters.at("servo_id"), "11");
+  EXPECT_EQ(systems[0].joints[1].parameters.at("channel"), "1");
   EXPECT_NE(output->controllers_yaml.find("update_rate: 250\n"), std::string::npos);
   control.mutable_joints(1)->mutable_sts3215_config()->set_move_speed(10);
   EXPECT_FALSE(map().ok());
