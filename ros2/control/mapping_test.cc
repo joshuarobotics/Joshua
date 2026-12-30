@@ -42,7 +42,9 @@ class MappingTest : public ::testing::Test {
     *external = board;
     external->set_name("vendor_bus");
     external->mutable_comm()->mutable_serial_config()->set_port("/offline/vendor&test");
-    robot.mutable_joint_control()->mutable_joints(1)->set_board_name("vendor_bus");
+    auto* vendor_joint = robot.mutable_joint_control()->mutable_joints(1);
+    vendor_joint->set_board_name("vendor_bus");
+    vendor_joint->mutable_sts3215_config()->clear_move_speed();
     robot.mutable_joint_control()->add_vendor_boards("vendor_bus");
   }
 
@@ -115,6 +117,64 @@ TEST_F(MappingTest, KeepsModelGeometryAndRejectsIncompatibleDescriptions) {
   }
   cfg.mutable_robot()->mutable_joint_control()->set_update_rate_hz(0);
   EXPECT_FALSE(MapJointControl(cfg, model).ok());
+}
+
+TEST_F(MappingTest, RequiresExplicitBoundsOnlyForMappedJoints) {
+  const std::string lower = "lower=\"0\"";
+  model.erase(model.find(lower), lower.size());
+  EXPECT_FALSE(MapJointControl(cfg, model).ok());
+  cfg.mutable_robot()->mutable_joint_control()->mutable_joints()->RemoveLast();
+  auto mapped = MapJointControl(cfg, model);
+  ASSERT_TRUE(mapped.ok()) << mapped.status();
+  EXPECT_NE(mapped->urdf.find("name=\"elbow\" type=\"revolute\""), std::string::npos);
+  auto systems = hardware_interface::parse_control_resources_from_urdf(mapped->urdf);
+  ASSERT_EQ(systems.size(), 1u);
+  ASSERT_EQ(systems.front().joints.size(), 1u);
+  EXPECT_EQ(systems.front().joints.front().name, "wrist");
+}
+
+TEST_F(MappingTest, SerializedLimitsPreserveExactRadianEndpoints) {
+  auto* elbow = cfg.mutable_robot()->mutable_joint_control()->mutable_joints(1);
+  elbow->set_operational_lower_limit(504);
+  elbow->set_operational_upper_limit(895);
+  auto mapped = MapJointControl(cfg, model);
+  ASSERT_TRUE(mapped.ok()) << mapped.status();
+  const auto systems = hardware_interface::parse_control_resources_from_urdf(mapped->urdf);
+  const auto& position = systems.at(0).joints.at(1).command_interfaces.at(0);
+  EXPECT_EQ(std::stod(position.min), 0.77312631709436308);
+  EXPECT_EQ(std::stod(position.max), 1.3729128051576489);
+}
+
+TEST_F(MappingTest, RejectsUnrepresentedVendorSettingsWithoutRestrictingJoshua) {
+  UseTwoBuses();
+  auto& robot = *cfg.mutable_robot();
+  auto& vendor = *robot.mutable_boards(1);
+  auto& serial = *vendor.mutable_comm()->mutable_serial_config();
+  auto& channel = *vendor.mutable_channels(0)->mutable_servo_bus();
+  auto& motor = *robot.mutable_joint_control()->mutable_joints(1)->mutable_sts3215_config();
+  const auto map = [&] { return MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}}); };
+  ASSERT_TRUE(map().ok());
+  serial.set_post_open_settle_ms(2000);
+  EXPECT_FALSE(map().ok());
+  serial.clear_post_open_settle_ms();
+  serial.mutable_io_policy()->set_transaction_timeout_ms(200);
+  EXPECT_FALSE(map().ok());
+  serial.clear_io_policy();
+  channel.set_move_time_ms(500);
+  EXPECT_FALSE(map().ok());
+  channel.clear_move_time_ms();
+  motor.set_idle_position(600);
+  EXPECT_FALSE(map().ok());
+  motor.clear_idle_position();
+  motor.set_move_speed(350);
+  EXPECT_FALSE(map().ok());
+  motor.set_hold_position_on_enable(true);
+  EXPECT_FALSE(map().ok());
+  robot.mutable_joint_control()->clear_vendor_boards();
+  channel.set_move_time_ms(500);
+  serial.set_post_open_settle_ms(2000);
+  auto joshua = MapJointControl(cfg, model);
+  EXPECT_TRUE(joshua.ok()) << joshua.status();
 }
 
 TEST_F(MappingTest, SeparatesJoshuaAndVendorBusOwnershipWithoutOpeningPorts) {

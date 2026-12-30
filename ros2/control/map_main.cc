@@ -34,15 +34,20 @@ absl::Status Generate(int argc, char** argv) {
   ABSL_ASSIGN_OR_RETURN(auto output, ros2_control_adapter::MapJointControl(config, urdf, plugins));
   const std::filesystem::path dir(argv[3]);
   std::filesystem::create_directories(dir);
-  for (const auto& path : {dir / "robot.urdf", dir / "controllers.yaml"}) {
+  const auto description_path = dir / "robot.urdf";
+  const auto parameters_path = dir / "controllers.yaml";
+  for (const auto& path : {description_path, parameters_path}) {
     if (std::filesystem::is_symlink(path) ||
         (std::filesystem::exists(path) &&
          (!std::filesystem::is_regular_file(path) || std::filesystem::equivalent(path, argv[1]) ||
           std::filesystem::equivalent(path, argv[2]))))
       return absl::InvalidArgumentError("Invalid output path: " + path.string());
   }
-  std::ofstream description(dir / "robot.urdf");
-  std::ofstream parameters(dir / "controllers.yaml");
+  if (std::filesystem::exists(description_path) && std::filesystem::exists(parameters_path) &&
+      std::filesystem::equivalent(description_path, parameters_path))
+    return absl::InvalidArgumentError("robot.urdf and controllers.yaml must be distinct files");
+  std::ofstream description(description_path);
+  std::ofstream parameters(parameters_path);
   description << output.urdf;
   parameters << output.controllers_yaml;
   description.close();

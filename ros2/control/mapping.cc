@@ -2,6 +2,7 @@
 
 #include <exception>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -25,13 +26,17 @@ using tinyxml2::XMLElement;
 constexpr char kBoardPlugin[] = "joshua_control/BoardSystem";
 constexpr char kMockPlugin[] = "mock_components/GenericSystem";
 
-absl::StatusOr<config::PhysicalLayout> ReadJoints(const XMLElement& robot) {
+absl::StatusOr<config::PhysicalLayout> ReadJoints(const XMLElement& robot,
+                                                  const config::JointControl& control) {
+  std::set<std::string> controlled;
+  for (const auto& joint : control.joints()) controlled.insert(joint.actuator_name());
   config::PhysicalLayout model;
   for (auto* joint = robot.FirstChildElement("joint"); joint;
        joint = joint->NextSiblingElement("joint")) {
     const char* name = joint->Attribute("name");
     if (!name || !joint->Attribute("type"))
       return absl::InvalidArgumentError("URDF joint requires name and type");
+    if (!controlled.count(name)) continue;
     auto* link = model.add_links();
     link->set_name(name);
     if (!joint->Attribute("type", "revolute") || joint->FirstChildElement("mimic")) continue;
@@ -46,6 +51,22 @@ absl::StatusOr<config::PhysicalLayout> ReadJoints(const XMLElement& robot) {
     link->set_upper_limit(upper);
   }
   return model;
+}
+
+absl::Status ValidateVendorParameters(const robot::board::Board& board,
+                                      const robot::board::Channel& channel,
+                                      const robot::action::Actuator& joint) {
+  const auto& serial = board.comm().serial_config();
+  if (serial.post_open_settle_ms() || serial.has_io_policy())
+    return absl::InvalidArgumentError("Vendor board " + board.name() +
+                                      " does not support post_open_settle_ms or io_policy");
+  const auto& servo = joint.sts3215_config();
+  if (servo.hold_position_on_enable() || servo.move_speed() || servo.idle_position() ||
+      channel.servo_bus().move_time_ms())
+    return absl::InvalidArgumentError(
+        "Vendor joint " + joint.actuator_name() +
+        " does not support hold_position_on_enable, move_speed, idle_position or move_time_ms");
+  return absl::OkStatus();
 }
 
 XMLElement* Param(XMLElement* parent, const char* name) {
@@ -92,9 +113,9 @@ absl::StatusOr<ControlDescription> MapJointControl(
       robot->FirstChildElement("ros2_control"))
     return absl::InvalidArgumentError(
         "Expected one URDF robot without existing ros2_control blocks");
-  ABSL_ASSIGN_OR_RETURN(auto model, ReadJoints(*robot));
-  ABSL_RETURN_IF_ERROR(config::ValidateConfig(config, model));
   const auto& control = config.robot().joint_control();
+  ABSL_ASSIGN_OR_RETURN(auto model, ReadJoints(*robot, control));
+  ABSL_RETURN_IF_ERROR(config::ValidateConfig(config, model));
   if (vendor_plugins.size() != static_cast<size_t>(control.vendor_boards_size()))
     return absl::InvalidArgumentError("Provide exactly one plugin per vendor board");
   for (const auto& name : control.vendor_boards()) {
@@ -117,14 +138,16 @@ absl::StatusOr<ControlDescription> MapJointControl(
     auto* element = system->InsertNewChildElement("joint");
     element->SetAttribute("name", joint.actuator_name().c_str());
     Param(element, "channel")->SetText(joint.channel());
-    if (vendor_plugins.count(joint.board_name()))
+    if (vendor_plugins.count(joint.board_name())) {
+      ABSL_RETURN_IF_ERROR(ValidateVendorParameters(*binding.board, *binding.channel, joint));
       Param(element, "servo_id")->SetText(binding.channel->servo_bus().servo_id());
+    }
     auto* command = element->InsertNewChildElement("command_interface");
     command->SetAttribute("name", "position");
     Param(command, "min")
-        ->SetText(joint.operational_lower_limit() / robot::action::kSts3215TicksPerRadian);
+        ->SetText(robot::action::Sts3215TicksToRadians(joint.operational_lower_limit()));
     Param(command, "max")
-        ->SetText(joint.operational_upper_limit() / robot::action::kSts3215TicksPerRadian);
+        ->SetText(robot::action::Sts3215TicksToRadians(joint.operational_upper_limit()));
     element->InsertNewChildElement("state_interface")->SetAttribute("name", "position");
     names.push_back("'" + joint.actuator_name() + "'");
   }

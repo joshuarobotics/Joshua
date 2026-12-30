@@ -79,6 +79,17 @@ cc_binary(
     ],
 )
 
+py_test(
+    name = "map_main_test",
+    srcs = ["map_main_test.py"],
+    args = ["$(rootpath :map_joint_control)"],
+    data = [
+        "testdata/arm.pbtxt",
+        "testdata/arm.urdf",
+        ":map_joint_control",
+    ],
+)
+
 cc_test(
     name = "mapping_test",
     srcs = ["mapping_test.cc"],

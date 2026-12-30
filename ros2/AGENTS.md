@@ -63,8 +63,9 @@ directories, for its dependencies. See the [build and smoke commands](../scripts
 [MapJointControl](control/mapping.h) combines a [validated joint group](../config/AGENTS.md#coordinated-joint-mapping)
 and a supplied URDF. Use a plain robot description without existing
 `ros2_control` blocks. Each controlled joint must be a non-mimic revolute
-joint with explicit lower and upper bounds. The mapper passes its name, type
-and limits to the core validator and preserves the supplied geometry.
+joint with explicit lower and upper bounds. Other joints follow normal URDF
+rules. The mapper passes controlled joint names, types and limits to the core
+validator and preserves the supplied geometry.
 
 Generate both artifacts from the [mock preset](control/testdata/arm.pbtxt)
 and [model](control/testdata/arm.urdf) from the repository root.
@@ -89,6 +90,13 @@ description parser before generation succeeds.
 | Mock | `mock_components/GenericSystem` with no device endpoint |
 | Joshua Feetech | `joshua_control/BoardSystem` with `board_name` referencing the preset |
 | External Feetech | Append one `BOARD=package/Class` argument per vendor board. The class must accept `port`, `baudrate` and per-joint `servo_id` in addition to `channel`. |
+
+The external Feetech mapping supports only the connection and joint metadata
+above and the position interfaces. It rejects a nonzero `post_open_settle_ms`,
+an explicit `io_policy`, and mapped servos with `hold_position_on_enable`
+enabled or a nonzero `move_speed`, `idle_position` or `move_time_ms`. These
+settings require an implementation that can honor them. Joshua-owned boards
+retain their full configuration in the preset.
 
 `controllers.yaml` sets the Controller Manager rate in Hz and declares the
 [joint state broadcaster](https://control.ros.org/jazzy/doc/ros2_controllers/joint_state_broadcaster/doc/userdoc.html)
