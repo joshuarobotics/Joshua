@@ -1,0 +1,270 @@
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from ros2.utils.ros_python_paths import setup_import_paths
+
+setup_import_paths()
+
+import rclpy  # noqa: E402
+from controller_manager_msgs.srv import (  # noqa: E402
+    ConfigureController,
+    ListControllers,
+    LoadController,
+    SwitchController,
+)
+from rcl_interfaces.srv import SetParameters  # noqa: E402
+from rclpy.parameter import Parameter  # noqa: E402
+from sensor_msgs.msg import JointState  # noqa: E402
+from std_msgs.msg import Float64MultiArray  # noqa: E402
+
+ARM = Path("ros2/control/testdata/arm").absolute()
+
+
+class ControlLaunchTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        subprocess.run(["dpkg-deb", "-x", sys.argv[1], self.root], check=True)
+        self.backend = self.root / "usr/lib/joshua/control"
+        self.prefix = self.root / "opt/ros/jazzy"
+        self.ros_env = {
+            "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST",
+            "ROS_DOMAIN_ID": str(20 + os.getpid() % 70),
+            "ROS_LOG_DIR": str(self.root / "ros"),
+        }
+        self.env = dict(
+            os.environ,
+            AMENT_PREFIX_PATH=str(self.prefix) + ":" + os.environ["AMENT_PREFIX_PATH"],
+            **self.ros_env,
+        )
+        self.log = self.root / "output"
+
+    def start(self):
+        with self.log.open("w") as log:
+            self.process = subprocess.Popen(
+                [
+                    Path(sys.argv[2]).absolute(),
+                    "--config",
+                    ARM.with_suffix(".pbtxt"),
+                    "--control_model",
+                    ARM.with_suffix(".urdf"),
+                    "--control_backend_dir",
+                    self.backend,
+                ],
+                env=self.env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        self.addCleanup(self.stop, self.process)
+
+    def stop(self, process):
+        if process.poll() is None:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                self.fail(self.log.read_text())
+
+    def wait_for(self, text):
+        deadline = time.monotonic() + 16
+        while time.monotonic() < deadline:
+            output = self.log.read_text()
+            if text in output:
+                return output
+            if self.process.poll() is not None:
+                break
+            time.sleep(0.05)
+        self.fail(f"Missing {text}: {self.log.read_text()}")
+
+    def assert_reaped(self):
+        output = self.log.read_text()
+        pids = re.findall(r"Joshua: joint_control\w* pid=(\d+) guardian=(\d+)", output)
+        self.assertEqual(len(pids), 2, output)
+        for pair in pids:
+            for pid in pair:
+                self.assertFalse(Path(f"/proc/{pid}").exists(), output)
+
+    def call(self, service, path, **fields):
+        client = self.node.create_client(service, "/controller_manager/" + path)
+        self.assertTrue(client.wait_for_service(timeout_sec=5.0), path)
+        future = client.call_async(service.Request(**fields))
+        rclpy.spin_until_future_complete(self.node, future, timeout_sec=5.0)
+        self.assertTrue(future.done(), path)
+        return future.result()
+
+    def observe_states(self):
+        os.environ.update(self.ros_env)
+        rclpy.init(args=[])
+        self.addCleanup(rclpy.try_shutdown)
+        self.node = rclpy.create_node("control_launch_test")
+        self.addCleanup(self.node.destroy_node)
+        states = []
+        self.node.create_subscription(
+            JointState,
+            "/joint_states",
+            lambda msg: states.append(dict(zip(msg.name, msg.position))),
+            10,
+        )
+        return states
+
+    def test_full_loop_claims_shutdown_and_restart(self):
+        states = self.observe_states()
+        commands = self.node.create_publisher(
+            Float64MultiArray, "/position_controller/commands", 1
+        )
+        self.start()
+        log = self.wait_for("Node startup checks completed")
+        self.assertLess(
+            log.index("Received first complete joint state"),
+            log.index("activate successful"),
+        )
+        claims = {
+            c.name: c.claimed_interfaces
+            for c in self.call(ListControllers, "list_controllers").controller
+            if c.state == "active"
+        }
+        self.assertEqual(
+            set(claims), {"joint_state_broadcaster", "position_controller"}
+        )
+        self.assertCountEqual(
+            claims["position_controller"], ["wrist/position", "elbow/position"]
+        )
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            commands.publish(Float64MultiArray(data=[0.5, 1.25]))
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+            if (
+                states
+                and abs(states[-1]["wrist"] - 0.5) < 1e-6
+                and abs(states[-1]["elbow"] - 1.25) < 1e-6
+            ):
+                break
+        else:
+            self.fail(self.log.read_text())
+        self.check_competing_claim()
+        self.stop(self.process)
+        self.assertEqual(self.process.returncode, 0, self.log.read_text())
+        self.assert_reaped()
+        commands.publish(Float64MultiArray(data=[0.6, 1.1]))
+        self.start()
+        self.wait_for("Node startup checks completed")
+        states.clear()
+        deadline = time.monotonic() + 4
+        while len(states) < 20 and time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.1)
+        self.assertGreaterEqual(len(states), 20, self.log.read_text())
+        for state in states[-10:]:
+            self.assertAlmostEqual(state["wrist"], 0.0)
+            self.assertAlmostEqual(state["elbow"], math.pi / 4)
+        self.stop(self.process)
+        self.assertEqual(self.process.returncode, 0, self.log.read_text())
+        self.assert_reaped()
+
+    def check_competing_claim(self):
+        extra = self.root / "extra.yaml"
+        extra.write_text(
+            "extra:\n  ros__parameters:\n"
+            "    joints: [wrist]\n    interface_name: position\n"
+        )
+        values = [
+            Parameter(
+                "extra.type",
+                value="forward_command_controller/ForwardCommandController",
+            ),
+            Parameter("extra.params_file", value=[str(extra)]),
+        ]
+        result = self.call(
+            SetParameters,
+            "set_parameters",
+            parameters=[p.to_parameter_msg() for p in values],
+        )
+        self.assertTrue(all(r.successful for r in result.results), result)
+        self.assertTrue(self.call(LoadController, "load_controller", name="extra").ok)
+        self.assertTrue(
+            self.call(ConfigureController, "configure_controller", name="extra").ok
+        )
+        self.assertFalse(
+            self.call(
+                SwitchController,
+                "switch_controller",
+                activate_controllers=["extra"],
+                strictness=SwitchController.Request.STRICT,
+            ).ok
+        )
+
+    def test_manager_exit_fails_the_graph(self):
+        self.start()
+        output = self.wait_for("Node startup checks completed")
+        pid = int(re.search(r"Joshua: joint_control pid=(\d+)", output)[1])
+        os.kill(pid, signal.SIGKILL)
+        self.assertNotEqual(self.process.wait(timeout=8), 0)
+        self.assert_reaped()
+
+    def change_generated_parameters(self, edit):
+        mapper = self.backend / "map_joint_control"
+        mapper.rename(self.backend / "map_joint_control.real")
+        mapper.write_text('#!/bin/bash\nset -eu\n"$0.real" "$@"\n' + edit + "\n")
+        mapper.chmod(0o755)
+
+    def test_failed_controller_activation_rolls_back_broadcaster_and_hardware(self):
+        self.change_generated_parameters(
+            """sed -i 's/joints: .*/joints: [absent]/' "$3/controllers.yaml" """
+        )
+        self.start()
+        self.assertNotEqual(self.process.wait(timeout=18), 0)
+        log = self.log.read_text()
+        self.assertIn("Received first complete joint state", log)
+        self.assertIn("Failed to switch_controller for position_controller", log)
+        self.assertNotIn("Node startup checks completed", log)
+        self.assertIn("Deactivating controller 'joint_state_broadcaster'", log)
+        self.assertIn("Successful 'shutdown' of hardware", log)
+        self.assert_reaped()
+
+    def test_partial_feedback_blocks_motion_and_allows_cancellation(self):
+        self.change_generated_parameters(
+            """cat >> "$3/controllers.yaml" <<'YAML'
+joint_state_broadcaster:
+  ros__parameters:
+    joints: [wrist]
+    interfaces: [position]
+YAML"""
+        )
+        states = self.observe_states()
+        self.start()
+        deadline = time.monotonic() + 10
+        while len(states) < 10 and time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.1)
+        self.assertGreaterEqual(len(states), 10, self.log.read_text())
+        self.assertTrue(all(set(state) == {"wrist"} for state in states))
+        loaded = self.call(ListControllers, "list_controllers").controller
+        self.assertEqual([c.name for c in loaded], ["joint_state_broadcaster"])
+        self.stop(self.process)
+        log = self.log.read_text()
+        self.assertEqual(self.process.returncode, 0, log)
+        self.assertNotIn("Received first complete joint state", log)
+        self.assertNotIn("Node startup checks completed", log)
+        self.assertIn("Successful 'shutdown' of hardware", log)
+        self.assert_reaped()
+
+    def test_missing_hardware_plugin_rolls_back(self):
+        (self.prefix / "share/joshua_control/joshua_control.xml").unlink()
+        self.start()
+        self.assertNotEqual(self.process.wait(timeout=18), 0)
+        self.assertNotIn("Node startup checks completed", self.log.read_text())
+        self.assertIn("joshua_control/BoardSystem", self.log.read_text())
+        self.assert_reaped()
+
+
+if __name__ == "__main__":
+    unittest.main(argv=sys.argv[:1])

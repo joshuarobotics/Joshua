@@ -244,7 +244,7 @@ void CloseExcept(const std::array<int, 3>& keep, unsigned int limit) {
                                const std::array<int, 3>& keep,
                                unsigned int fd_limit) {
   CloseExcept(keep, fd_limit);
-  struct sigaction action{};
+  struct sigaction action {};
   sigemptyset(&action.sa_mask);
   action.sa_handler = ParentDied;
   if (setpgid(0, 0) < 0 || sigaction(SIGUSR2, &action, nullptr) < 0 ||
@@ -378,6 +378,11 @@ NodeManager::~NodeManager() {
       });
     }
     RestoreSignalHandlers();
+    if (!control_directory_.empty()) {
+      std::error_code error;
+      std::filesystem::remove_all(control_directory_, error);
+      if (error) LOG(WARNING) << "Control directory cleanup: " << error.message();
+    }
     if (active_manager == this) active_manager = nullptr;
   }
   for (auto& node : nodes_) CloseChannels(node);
@@ -395,7 +400,7 @@ void NodeManager::HandleSignal(int signal) noexcept {
 
 void NodeManager::InstallSignalHandlers() {
   stop_signal = 0;
-  struct sigaction action{};
+  struct sigaction action {};
   action.sa_handler = HandleSignal;
   sigemptyset(&action.sa_mask);
   if (sigaction(SIGINT, &action, &old_interrupt_) < 0)
@@ -522,7 +527,45 @@ absl::StatusOr<NodeManager::LaunchSpec> NodeManager::BuildNodeLaunchSpec(
   return spec;
 }
 
-absl::Status NodeManager::LaunchAllNodes() {
+absl::Status NodeManager::AppendControlJobs(const std::string& control_model,
+                                            const std::string& control_backend_dir,
+                                            std::vector<LaunchSpec>& specs) {
+  if (!config_.robot().has_joint_control()) {
+    if (!control_model.empty())
+      return absl::InvalidArgumentError("--control_model requires robot.joint_control");
+    return absl::OkStatus();
+  }
+  if (control_model.empty())
+    return absl::InvalidArgumentError("robot.joint_control requires --control_model");
+  const auto model = ResolveConfigPath(control_model);
+  if (!std::filesystem::is_regular_file(model))
+    return absl::NotFoundError("No control model available at " + model);
+  if (control_backend_dir.empty())
+    return absl::InvalidArgumentError("Missing joint control backend directory");
+  const auto backend = std::filesystem::absolute(control_backend_dir);
+  for (const auto* role : {"manager", "activate"}) {
+    const auto path = backend / role;
+    if (!std::filesystem::is_regular_file(path) || !IsExecutablePathValid(path))
+      return absl::NotFoundError("Joint control backend unavailable: " + path.string());
+  }
+  char pattern[] = "/tmp/joshua_control_XXXXXX";
+  if (!mkdtemp(pattern)) return absl::ErrnoToStatus(errno, "Create control directory");
+  control_directory_ = pattern;
+  auto& manager = specs.emplace_back();
+  manager.name = "joint_control";
+  manager.executable = (backend / "manager").string();
+  manager.arguments = {config_path_, model, control_directory_};
+  manager.require_ready = false;
+  auto& activate = specs.emplace_back();
+  activate.name = "joint_control_startup";
+  activate.executable = (backend / "activate").string();
+  activate.arguments = {control_directory_};
+  activate.allow_completion = true;
+  return absl::OkStatus();
+}
+
+absl::Status NodeManager::LaunchAllNodes(const std::string& control_model,
+                                         const std::string& control_backend_dir) {
   ABSL_RETURN_IF_ERROR(CheckOwner());
   if (!initialized_)
     return absl::FailedPreconditionError("Initialize the node graph before launch");
@@ -534,6 +577,7 @@ absl::Status NodeManager::LaunchAllNodes() {
     ABSL_RETURN_IF_ERROR(GetTopicsForNode(id, spec.publish_topics, spec.subscribe_topics));
     specs.push_back(std::move(spec));
   }
+  ABSL_RETURN_IF_ERROR(AppendControlJobs(control_model, control_backend_dir, specs));
   if (specs.empty()) return absl::InvalidArgumentError("No nodes configured");
   graph_started_ = true;
   for (const auto& spec : specs) {
@@ -611,7 +655,7 @@ absl::Status NodeManager::SpawnProcess(NodeRecord& node) {
   argv.push_back(nullptr);
   std::array<int, 3> keep{event_write, error_write, ready_write};
   std::sort(keep.begin(), keep.end());
-  struct rlimit limit{};
+  struct rlimit limit {};
   if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return absl::ErrnoToStatus(errno, "Descriptor limit");
   const pid_t owner = getpid();
   const pid_t guardian = fork();

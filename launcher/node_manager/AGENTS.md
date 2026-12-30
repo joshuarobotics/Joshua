@@ -58,6 +58,26 @@ the remaining graph.
 For [shared board configurations](../../config/AGENTS.md#shared-board-runtime),
 NodeManager launches one `ros2/board_pubsub` process per configured node ID.
 
+## Coordinated joint control
+
+Pass `--control_model PATH` together with a preset declaring
+`robot.joint_control`. A missing model or backend fails before spawning any
+jobs. Existing presets without this field need neither. The launcher resolves
+`--control_backend_dir` (default `/usr/lib/joshua/control`) and checks two
+executables before launch. Use only a trusted installation.
+
+| Job | Backend invocation | Completion |
+| --- | --- | --- |
+| `joint_control` | `manager PRESET MODEL DIRECTORY` | Required for the life of the graph |
+| `joint_control_startup` | `activate DIRECTORY` | Sends `R` on `JOSHUA_READY_FD` after admission, then exits successfully |
+
+NodeManager creates a private directory per launch, retains it for the
+process lifetime and removes it after shutdown. The existing readiness
+deadline, rollback and process group rules apply. Keep controller selection,
+interactions with the control engine and the first sample check in the
+[backend](../../ros2/AGENTS.md#launch-coordinated-joint-control).
+Independent sensor jobs keep their normal readiness contract.
+
 ## Process ownership
 
 Each job is `launcher → guardian → application → descendants`. The existing

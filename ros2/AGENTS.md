@@ -164,7 +164,49 @@ without issuing idle targets or shutting down unrelated boards.
 
 Run `./scripts/ros2_control_package_test.sh` for the parser, fake bus and
 packaged Resource Manager tests. These synchronous calls provide no
-deadline, watchdog, physical stop guarantee or controller orchestration.
+deadline, watchdog or physical stop guarantee.
+
+## Launch coordinated joint control
+
+Build the [optional Jazzy package](../scripts/AGENTS.md#jazzy-control-package)
+and run this two-joint mock inside the matching image. The installation
+lasts for this container only. Use a separate ROS domain for each robot.
+
+```bash
+TARGET=//ros2/control:ros2_control_pkg docker compose run --rm build-control-u24-x86
+docker compose run --rm build-control-u24-x86 bash -ec '
+  dpkg -i dist/u24/x86/joshua-ros2-control.deb
+  bazel run --config=u24 --config=x86-base \
+    --@rules_python//python/config_settings:python_version=3.12 \
+    //launcher:joshua_main -- \
+    --config /workspace/ros2/control/testdata/arm.pbtxt \
+    --control_model /workspace/ros2/control/testdata/arm.urdf'
+```
+
+[NodeManager](../launcher/node_manager/AGENTS.md#coordinated-joint-control)
+supervises both processes. [The manager command](control/manager.sh)
+regenerates the description and controller parameters from the preset and
+model on every launch. It sets `JOSHUA_CONTROL_CONFIG` and replaces itself
+with Jazzy's `ros2_control_node`. The upstream Controller Manager owns
+read/update/write scheduling at the requested rate. Its steady clock runs
+independently of Joshua's RobotTime. ROS joint-state stamps stay in the ROS
+clock domain. These clocks provide no cross-domain timing guarantee.
+
+[Startup](control/activate.py) publishes the generated description on a
+per-launch topic. It activates the joint state broadcaster first and waits
+for a complete, finite position sample on `/joint_states` with the expected
+joint names and a single broadcaster. It then loads, configures and strictly
+activates the forward command controller before notifying NodeManager.
+Send `std_msgs/msg/Float64MultiArray` positions in radians to
+`/position_controller/commands` in preset order. The mock order is wrist,
+then elbow. Keep one `/controller_manager` and one joint state broadcaster
+in the domain. The forward controller can repeat a target while active.
+This startup check provides no command timeout.
+
+The mock is the tested configuration. A physical preset can enable torque
+during hardware activation, before the first broadcast. Follow the
+[hardware rules](../AGENTS.md#hardware-safety--read-this-first). The offline
+vendor test double has no runtime binding here.
 
 ## Component source layout and shared utilities
 

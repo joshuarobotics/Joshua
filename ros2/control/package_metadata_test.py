@@ -12,6 +12,14 @@ REQUIRED = {
     "ros-jazzy-hardware-interface (<< 5)",
     "ros-jazzy-pluginlib (>= 5)",
     "ros-jazzy-pluginlib (<< 6)",
+    "ros-jazzy-joint-state-broadcaster (>= 4)",
+    "ros-jazzy-joint-state-broadcaster (<< 5)",
+    "ros-jazzy-forward-command-controller (>= 4)",
+    "ros-jazzy-forward-command-controller (<< 5)",
+    "ros-jazzy-controller-manager-msgs",
+    "ros-jazzy-rclpy",
+    "ros-jazzy-sensor-msgs",
+    "ros-jazzy-std-msgs",
 }
 
 

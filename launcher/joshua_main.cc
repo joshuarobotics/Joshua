@@ -12,6 +12,10 @@
 #include "version.h"
 
 DEFINE_string(config, "", "Required path to the robot config file");
+DEFINE_string(control_model, "", "Model URDF for a preset with joint_control");
+DEFINE_string(control_backend_dir,
+              "/usr/lib/joshua/control",
+              "Installed joint control executables");
 
 DEFINE_string(observation_dir, "", "Existing private passive snapshot directory (opt-in)");
 DEFINE_string(observe_sensor, "", "One configured POSITION/JOINT_STATE sensor to observe");
@@ -52,7 +56,7 @@ JOSHUA_MAIN(argc, argv) {
   if (!FLAGS_observation_dir.empty())
     joshua::ThrowIfError(manager.ConfigureObservation(FLAGS_observation_dir, FLAGS_observe_sensor));
 
-  const auto launched = manager.LaunchAllNodes();
+  const auto launched = manager.LaunchAllNodes(FLAGS_control_model, FLAGS_control_backend_dir);
   if (absl::IsCancelled(launched) && manager.ShutdownRequested()) return 0;
   joshua::ThrowIfError(launched);
   joshua::ThrowIfError(manager.MonitorNodes());

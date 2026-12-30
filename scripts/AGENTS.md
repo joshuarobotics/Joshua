@@ -164,8 +164,12 @@ the same image with networking disabled and no host device mounts. Expect
 `joshua-ros2-control-smoke` to print both the upstream mock and Joshua
 board library paths, then exit 1
 with a setup hint when the test supplies an ament index without the plugin.
-The test succeeds only when both checks pass. It provides no physical or
-control-loop evidence.
+The [launch test](../ros2/control/launch_test.py) uses the extracted package
+with the real launcher, Jazzy Controller Manager and standard controllers.
+It checks mock feedback, command delivery, conflicting interface claims,
+shutdown, startup failures and restart. See the
+[mock run](../ros2/AGENTS.md#launch-coordinated-joint-control).
+These checks provide no physical or real-time qualification.
 
 To build just the artifact, run
 `TARGET=//ros2/control:ros2_control_pkg docker compose run --rm build-control-u24-x86`
