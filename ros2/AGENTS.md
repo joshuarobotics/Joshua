@@ -58,6 +58,75 @@ The declared library resolves to `lib/libmock_components.so`. Keep the sourced
 `LD_LIBRARY_PATH`, including `/opt/ros/jazzy/lib` and the vendor library
 directories, for its dependencies. See the [build and smoke commands](../scripts/AGENTS.md#jazzy-control-package).
 
+## Offline Jazzy joint mapping
+
+[MapJointControl](control/mapping.h) combines a [validated joint group](../config/AGENTS.md#coordinated-joint-mapping)
+and a supplied URDF. Use a plain robot description without existing
+`ros2_control` blocks. Each controlled joint must be a non-mimic revolute
+joint with exactly one `<limit>` element specifying both bounds. Other joints
+follow normal URDF rules. The mapper imports controlled joint metadata into
+`PhysicalLayout` and passes it to `config::ValidateAndResolveJointMapping`.
+The renderer receives the resolved mapping, URDF document and explicit
+vendor plugin choices. Board and channel lookup stays in Joshua validation.
+
+Generate both artifacts from the [mock preset](control/testdata/arm.pbtxt)
+and [model](control/testdata/arm.urdf) from the repository root. Choose a
+**new** output directory on each run. The example uses `dist/ctrl02`.
+The CLI stages both files beside the destination and publishes them in one
+Linux directory rename. If the destination already exists, even as an empty
+directory or a symlink, generation fails and leaves it intact.
+
+```bash
+docker compose build build-control-u24-x86
+docker compose run --rm build-control-u24-x86 bazel run \
+  --config=u24 --config=x86-base \
+  --@rules_python//python/config_settings:python_version=3.12 \
+  //ros2/control:map_joint_control -- \
+  /workspace/ros2/control/testdata/arm.pbtxt \
+  /workspace/ros2/control/testdata/arm.urdf /workspace/dist/ctrl02
+```
+
+`robot.urdf` adds one system per referenced board. The adapter numbers the
+systems `joshua_board_1`, `joshua_board_2` and so on in order of first use.
+These short ROS names can change when the group is reordered. Use the exact
+`board_name` parameter and joint `channel` for the hardware binding.
+The URDF and controller YAML use the resolved model joint names. In the
+example, `Wrist (Motor #2)` explicitly selects `wrist`, while `elbow` uses
+its own name. Neither joint needs a numeric actuator ID.
+
+Each joint exports position commands and state in radians. Command limits
+come from the validated mapping. A controlled joint may have at most one
+URDF `safety_controller`. Its soft limits must overlap the operational
+range. Each mock joint starts at the lower end of that overlap or at the
+operational lower limit when there are no soft limits. Physical systems
+supply their own measured positions.
+
+| Bus owner | Hardware declaration |
+|---|---|
+| Mock | `mock_components/GenericSystem` |
+| Joshua Feetech | `joshua_control/BoardSystem` referencing the preset by `board_name` |
+| External | Explicit offline test double only. Append `BOARD=mock_components/GenericSystem` for each entry in `vendor_boards`. |
+
+For example, quote `'arm=left=mock_components/GenericSystem'` for a vendor
+board named `arm=left`. The CLI splits at the last equals sign. Missing,
+duplicate, extra or unsupported plugin selections fail. The external mock
+reserves the configured bus during validation and emits no serial endpoint
+or servo settings. It rejects nonzero `post_open_settle_ms`, explicit
+`io_policy`, enabled `hold_position_on_enable` and nonzero `move_speed`,
+`idle_position` or `move_time_ms`. A physical vendor plugin needs its own
+translation for device parameters, units and limits in this adapter.
+
+`controllers.yaml` sets the Controller Manager rate in Hz and declares the
+[joint state broadcaster](https://control.ros.org/jazzy/doc/ros2_controllers/joint_state_broadcaster/doc/userdoc.html)
+and [forward command controller](https://control.ros.org/jazzy/doc/ros2_controllers/forward_command_controller/doc/userdoc.html)
+for position. The command array follows preset order, including across
+boards. Regenerate both files after editing the preset or model.
+
+The generator checks the description with the Jazzy parser. It does not
+load plugins, probe devices or launch the manager. The Joshua board class
+is a declaration for the adapter. Run `./scripts/ros2_control_package_test.sh`
+to check the mapping with the Jazzy URDF and ROS parameter parsers.
+
 ## Component source layout and shared utilities
 
 - Keep each managed component node's complete class and implementation in one

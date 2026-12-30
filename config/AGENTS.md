@@ -6,13 +6,13 @@ contract for `config/`; child directories inherit it unless they add local rules
 
 ## Architecture contract and validation ownership
 
-- All static configuration validation rules belong in
-  [validation.cc](validation.cc), exposed through `config::ValidateConfig` in
-  [validation.h](validation.h). This includes field ranges, required fields,
-  supported combinations, references, node assignments, topics, and resource
-  ownership constraints. Keep focused private helpers in that same `.cc` file;
-  do not add parallel acceptance policy in driver, factory, ROS 2, launcher,
-  UI, or tool directories.
+- [validation.cc](validation.cc) owns static configuration policy, exposed
+  through `config::ValidateConfig` in [validation.h](validation.h). Keep field
+  ranges, required fields, references, supported combinations, node assignments,
+  topics and resource ownership checks in private helpers here. Delegate
+  motor-specific constraints and coordinated joint capabilities to the
+  [motor layer](../robot/action/AGENTS.md). Do not add parallel acceptance
+  policy in driver, factory, ROS 2, launcher, UI or tool directories.
 - Keep parsing, validation, and construction separate. `LoadConfig` parses the
   protobuf; `ValidateConfig` checks its semantics; factories and nodes consume
   validated configuration. Launchers, direct node entrypoints, CLIs, and external
@@ -58,11 +58,11 @@ contract for `config/`; child directories inherit it unless they add local rules
   Validate checked-in presets affected by schema or default changes without
   launching Joshua.
 
-The existing validator still delegates some pure checks to board, comm, audio,
-and packet helpers. That legacy dependency is not a second authority: new rules
-belong in `ValidateConfig`; migrate a helper with its callers and tests rather
-than copying it. Config schemas may reference other protobuf declarations;
-validation must not gain a runtime device or process dependency. The CLI
+The validator delegates pure checks to motor, board, comm, audio and packet
+helpers. Reuse the owning helper from `ValidateConfig`. Migrate a helper
+with its callers and tests instead of copying it. Config schemas may
+reference other protobuf declarations.
+Validation must not gain a runtime device or process dependency. The CLI
 inspection target currently bundles factory enumeration separately from pure
 validation; preserve that separation.
 
@@ -105,7 +105,13 @@ empty config.
 and offline `list_devices`/`describe_device` CLI operations inside Docker.
 Its metadata shares implementing factory tables and never invokes their
 creators. Device reports show declared configuration with compatibility and
-hardware readiness unverified. For hardware models and historical test runs,
+hardware readiness unverified. Look up any actuator by `actuator:<name>`
+using its current display name. Coordinated joints with a nonzero ID also
+accept `joint:<id>` and report that stable key in the inventory. The
+inventory's 512-byte limit applies to the reported device ID.
+A report retains the `actuator` kind and `configured.actuator` field,
+with no legacy node assignment. Legacy actions keep `actuator:<name>` IDs.
+For hardware models and historical test runs,
 read `docs/hardware_catalog/*.json` or run `//tools:hardware_catalog_cli`
 (see [hardware catalog guidance](../docs/hardware_catalog/AGENTS.md)). For
 step-by-step hardware configuration and integration workflows, follow
@@ -494,6 +500,67 @@ the shared ID, board references and topics. Replace the old executables with
 `ros2/board_pubsub`. Update private service paths to use `board_pubsub_<id>` in
 place of `mcu_bus_node_<id>`, `device_bus_node_<id>`, or `board_node_<id>`. The protobuf value
 for `BOARD_PUBSUB` is 9.
+
+## Coordinated joint mapping
+
+The optional [`robot.joint_control`](proto/robot.proto) describes an ordered
+group of position actuators for offline mapping. Omitting it leaves existing
+presets and node assignments unchanged. Each entry reuses the actuator
+schema. Use distinct display names and map each model joint at most once.
+Both names must be absent from `actions.single_actions` actuator names,
+even on a different board.
+Several joints can share one board. Each mapped physical bus excludes
+legacy nodes, other declared boards and host GPIO UART peripherals, including
+serial aliases. The check includes boards without node assignments because
+the board factory can open them directly.
+
+- `update_rate_hz` requests 1–1000 whole updates per second for the group.
+  It does not establish a rate achievable on the physical bus.
+- Omit `id` or leave it at zero unless a tool needs a stable inspection key
+  across renames. Nonzero IDs must be unique within `joint_control`. IDs
+  do not select the model joint, board, channel, servo or command order.
+- `actuator_name` is the display name. `model_joint_name` selects the exact
+  model joint and defaults to `actuator_name` when omitted. Set it before
+  renaming a display label to keep the binding. An explicit empty value is
+  invalid. Only coordinated actuators accept this field.
+- Display, model and board names are nonempty, printable, single-line UTF-8
+  text without surrounding whitespace. They can start with digits and include internal
+  spaces and punctuation. Joshua compares names exactly, including case.
+  Each joint selects one unique `board_name` and `channel`. Backend naming
+  rules apply only to the identifiers generated by that backend.
+- Use `MOTOR_STS3215`, `sts3215_config` and a `SERVO_BUS_UART` channel on
+  a `FEETECH_BUS` or a transport-free `MOCK` board. The Feetech channel owns
+  the servo ID. Mock channels can omit drive settings and servo IDs. Supplied
+  servo settings must match the drive. Nonzero IDs must be 1–253 and
+  movement times 0–65535 ms. Both board types omit `firmware` and `protocol`.
+  Leave legacy comm, actuator
+  type and node source policy unset.
+  Both command and feedback expose absolute revolute position in radians.
+  Native move speed is a device setting, never a velocity command interface.
+- Supply strictly increasing operational limits in whole ticks from 0 to
+  4095. Both physical limits zero means unspecified. If supplied they must
+  contain the operational range. The [STS3215 scale](../robot/action/motors/position_units.h)
+  uses 4096 ticks per revolution with zero ticks at zero radians.
+- By default Joshua owns the board. `vendor_boards` assigns each named
+  physical bus exclusively to an external implementation. The backend must
+  supply the matching implementation or reject the mapping.
+
+`ValidateConfig(config)` and `ValidateAndResolveJointMapping(config, model)`
+share the same checks for the preset. The mapping API also checks the joint
+types and limits against the supplied `PhysicalLayout`. Geometry stays in
+the model. The result owns its data and can outlive both inputs. It includes
+the group's requested rate, one entry per referenced board keyed by name
+(type, connection and owner), and each resolved actuator and channel in
+command order. Each joint specifies its model type, command and state
+interfaces, and operational limits in `capabilities.position_limits`.
+`ModelJointName` resolves the model binding for both validation and adapters.
+
+After resolving a board and channel, pass the actuator, board type and
+channel to [`ResolveMotorCapabilities`](../robot/action/motors/motor_capabilities.h).
+Compare the returned joint type and limits with the model here. Keep motor
+dispatch, native ranges and unit conversion in [robot/action](../robot/action/AGENTS.md).
+Unsupported combinations fail before a backend receives a mapping. Resolution
+opens no devices, creates no drivers and starts no nodes.
 
 ## Control policy
 

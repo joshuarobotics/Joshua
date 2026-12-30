@@ -6,11 +6,14 @@
 #include <string>
 #include <vector>
 
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "config/config_validation_cli.h"
 #include "config/validation.h"
 #include "google/protobuf/struct.pb.h"
 #include "google/protobuf/util/json_util.h"
 #include "robot/action/factory/action_factory.h"
+#include "robot/action/proto/action.pb.h"
 #include "robot/board/factory/board_factory.h"
 #include "robot/comm/factory/comm_factory.h"
 #include "robot/perception/factory/perception_factory.h"
@@ -97,28 +100,50 @@ Value Catalog() {
   Set(data, "integration_guide", Text("tools/mcp/AGENTS.md"));
   return data;
 }
-Value Devices(const config::Config& cfg) {
+absl::StatusOr<Value> Devices(const config::Config& cfg, const std::string& id) {
   Value result = Object(), devices = Array();
   size_t total = 0;
   auto add = [&](const std::string& kind,
                  const std::string& name,
-                 const google::protobuf::Message& config) {
+                 const google::protobuf::Message& config,
+                 const std::string& stable_id = {}) {
+    const auto named_id = kind + ":" + name;
+    const auto& device_id = stable_id.empty() ? named_id : stable_id;
+    if (!id.empty() && id != device_id && id != named_id) return;
     ++total;
-    if (devices.list_value().values_size() >= 128 || kind.size() + 1 + name.size() > 512) return;
+    if (id.empty() && (devices.list_value().values_size() >= 128 || device_id.size() > 512)) return;
     Value v = Object();
-    Set(v, "device_id", Text(kind + ":" + name));
+    Set(v, "device_id", Text(device_id));
     Set(v, "kind", Text(kind));
     Set(v, "name", Text(name));
     Set(v, "configured", Proto(config));
     Set(v, "hardware_readiness", Text("unknown"));
     Set(v, "compatibility", Text("not_verified_by_inspection"));
-    *devices.mutable_list_value()->add_values() = std::move(v);
+    if (id.empty())
+      *devices.mutable_list_value()->add_values() = std::move(v);
+    else
+      Set(result, "device", std::move(v));
   };
   for (const auto& b : cfg.robot().boards()) add("board", b.name(), b);
   for (const auto& a : cfg.robot().actions().single_actions())
     add("actuator", a.actuator().actuator_name(), a);
   for (const auto& s : cfg.robot().perceptions().single_perceptions())
     add("sensor", s.sensor_name(), s);
+  for (const auto& joint : cfg.robot().joint_control().joints()) {
+    robot::action::SingleAction action;
+    *action.mutable_actuator() = joint;
+    add("actuator",
+        joint.actuator_name(),
+        action,
+        joint.id() ? "joint:" + std::to_string(joint.id()) : "");
+  }
+  if (!id.empty()) {
+    if (total != 1)
+      return absl::Status(
+          total ? absl::StatusCode::kFailedPrecondition : absl::StatusCode::kNotFound,
+          "Device identity is absent or ambiguous in the complete candidate config.");
+    return result;
+  }
   Set(result, "devices", devices);
   Set(result, "omitted_devices", Number(total - devices.list_value().values_size()));
   Set(result, "build_version", Text(JOSHUA_VERSION));
@@ -183,38 +208,14 @@ int Run(const std::vector<std::string>& args, std::ostream& output) {
         message = std::string(valid.message());
         exit = 1;
       } else {
-        data = Devices(*loaded);
         Set(report, "stage", Text("inspection"));
-        if (op == "describe_device") {
-          Value found;
-          int matches = 0;
-          auto consider = [&](const std::string& kind,
-                              const std::string& name,
-                              const google::protobuf::Message& cfg) {
-            if (kind + ":" + name != id) return;
-            ++matches;
-            found = Object();
-            Set(found, "device_id", Text(id));
-            Set(found, "kind", Text(kind));
-            Set(found, "name", Text(name));
-            Set(found, "configured", Proto(cfg));
-            Set(found, "hardware_readiness", Text("unknown"));
-            Set(found, "compatibility", Text("not_verified_by_inspection"));
-          };
-          for (const auto& b : loaded->robot().boards()) consider("board", b.name(), b);
-          for (const auto& a : loaded->robot().actions().single_actions())
-            consider("actuator", a.actuator().actuator_name(), a);
-          for (const auto& sensor : loaded->robot().perceptions().single_perceptions())
-            consider("sensor", sensor.sensor_name(), sensor);
-          if (matches != 1) {
-            code = matches ? "FAILED_PRECONDITION" : "NOT_FOUND";
-            message = "Device identity is absent or ambiguous in the complete candidate config.";
-            exit = 1;
-            data = Object();
-          } else {
-            data = Object();
-            Set(data, "device", found);
-          }
+        auto devices = Devices(*loaded, id);
+        if (!devices.ok()) {
+          code = absl::StatusCodeToString(devices.status().code());
+          message = std::string(devices.status().message());
+          exit = 1;
+        } else {
+          data = std::move(*devices);
         }
       }
     }

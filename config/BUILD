@@ -21,13 +21,17 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//config/proto:config_cc_proto",
-        "//robot/action/motors:position_units",
+        "//config/proto:physical_layout_cc_proto",
+        "//robot/action/motors:motor_capabilities",
+        "//robot/action/proto:action_cc_proto",
         "//robot/board/factory:board_resolver",
         "//robot/board/feetech_bus:feetech_bus_config",
         "//robot/board/joshua_wire:coordinator_policy",
         "//robot/board/peripheral:board_resources",
         "//robot/board/pin:pin_resource",
+        "//robot/board/proto:board_cc_proto",
         "//robot/comm/factory:comm_config_validation",
+        "//robot/comm/proto:comm_cc_proto",
         "//robot/comm/serial:serial_config_validation",
         "//robot/comm/serial:serial_device_identity",
         "//robot/perception/audio:audio_config",
@@ -116,9 +120,12 @@ cc_library(
         ":validation",
         "//launcher:version",
         "//robot/action/factory:action_factory",
+        "//robot/action/proto:action_cc_proto",
         "//robot/board/factory:board_factory",
         "//robot/comm/factory:comm_factory",
         "//robot/perception/factory:perception_factory",
+        "@abseil-cpp//absl/status:status",
+        "@abseil-cpp//absl/status:statusor",
         "@glog",
         "@protobuf",
     ],
@@ -132,6 +139,12 @@ cc_binary(
         ":inspection_cli",
         "@glog",
     ],
+)
+
+py_test(
+    name = "inspection_cli_test",
+    srcs = ["inspection_cli_test.py"],
+    data = [":joshua_inspect_config"],
 )
 
 cc_library(

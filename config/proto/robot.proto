@@ -7,9 +7,21 @@ import "ros2/proto/trajectory.proto";
 
 package config;
 
+message JointControl {
+  // Required joint update frequency in Hz, 1..1000.
+  uint32 update_rate_hz = 1;
+  // Command order. Each actuator maps to one revolute model joint. STS3215
+  // limits use ticks (0..4095). Both physical limits zero means unspecified.
+  // Command and state expose position in radians.
+  repeated robot.action.Actuator joints = 2;
+  // Each listed board has an external bus owner. Omitted boards belong to Joshua.
+  repeated string vendor_boards = 3;
+}
+
 message Robot {
   robot.action.Action actions = 1;
   robot.perception.Perception perceptions = 2;
   ros2.trajectory.Trajectories trajectories = 3;
   repeated robot.board.Board boards = 4;
+  JointControl joint_control = 5;  // Optional. Absence preserves legacy node assignments.
 }

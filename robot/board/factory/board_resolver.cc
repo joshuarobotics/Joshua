@@ -31,35 +31,26 @@ absl::StatusOr<ResolvedChannelConfig> ResolveChannelConfig(
     return absl::InvalidArgumentError(absl::StrCat(owner, " has no board_name."));
   }
 
-  const robot::board::Board* board_config = nullptr;
   for (const auto& board : boards) {
-    if (board.name() == board_name) {
-      board_config = &board;
-      break;
-    }
+    if (board.name() == board_name) return ResolveChannelConfig(board, owner, channel_index);
   }
-  if (board_config == nullptr) {
-    return absl::NotFoundError(absl::StrCat(
-        owner, " references board '", board_name, "' but no boards{} entry declares that name."));
-  }
+  return absl::NotFoundError(absl::StrCat(
+      owner, " references board '", board_name, "' but no boards{} entry declares that name."));
+}
 
-  const robot::board::Channel* channel_config = nullptr;
-  for (const auto& channel : board_config->channels()) {
-    if (channel.index() == channel_index) {
-      channel_config = &channel;
-      break;
-    }
+absl::StatusOr<ResolvedChannelConfig> ResolveChannelConfig(const Board& board,
+                                                           absl::string_view owner,
+                                                           uint32_t channel_index) {
+  for (const auto& channel : board.channels()) {
+    if (channel.index() == channel_index)
+      return ResolvedChannelConfig{.board = &board, .channel = &channel};
   }
-  if (channel_config == nullptr) {
-    return absl::NotFoundError(absl::StrCat(owner,
-                                            " uses channel ",
-                                            channel_index,
-                                            " but board '",
-                                            board_config->name(),
-                                            "' does not declare it."));
-  }
-
-  return ResolvedChannelConfig{.board = board_config, .channel = channel_config};
+  return absl::NotFoundError(absl::StrCat(owner,
+                                          " uses channel ",
+                                          channel_index,
+                                          " but board '",
+                                          board.name(),
+                                          "' does not declare it."));
 }
 
 }  // namespace robot::board

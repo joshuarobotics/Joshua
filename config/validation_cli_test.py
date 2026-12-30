@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -421,6 +422,9 @@ robot {
                             "//robot/board/factory:board_resolver",
                             "//robot/board/factory:board_resolver.cc",
                             "//robot/board/factory:board_resolver.h",
+                            "//robot/board/factory:motor_channel_validation",
+                            "//robot/board/factory:motor_channel_validation.cc",
+                            "//robot/board/factory:motor_channel_validation.h",
                         },
                     )
                 if label.startswith("//robot/board/joshua_wire:"):
@@ -464,9 +468,14 @@ robot {
                         "validator depends on perception implementation",
                     )
                 if label.startswith("//robot/action/") and "/proto:" not in label:
+                    if re.fullmatch(
+                        r"//robot/action/motors:[a-z0-9_]+_capabilities\.(cc|h)", label
+                    ):
+                        continue
                     self.assertIn(
                         label,
                         {
+                            "//robot/action/motors:motor_capabilities",
                             "//robot/action/motors:position_units",
                             "//robot/action/motors:position_units.h",
                         },

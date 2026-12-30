@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include "google/protobuf/text_format.h"
 #include "gtest/gtest.h"
@@ -44,6 +45,540 @@ config::Config MakeConfig() {
       )pb",
       &robot));
   return config;
+}
+
+Config ControlledArm() {
+  auto cfg = MakeConfig();
+  auto& robot = *cfg.mutable_robot();
+  robot.clear_perceptions();
+  auto* control = robot.mutable_joint_control();
+  control->set_update_rate_hz(100);
+  auto* joint = control->add_joints();
+  joint->set_id(101);
+  joint->set_actuator_name("elbow");
+  joint->set_board_name("bus");
+  joint->set_channel(1);
+  joint->set_motor_type(robot::action::MOTOR_STS3215);
+  joint->set_operational_upper_limit(2048);
+  joint->mutable_sts3215_config()->set_move_speed(100);
+  return cfg;
+}
+
+TEST(ValidationTest, JointControlIsOptInAndRequiresAValidRateAndBindings) {
+  auto cfg = ControlledArm();
+  auto& control = *cfg.mutable_robot()->mutable_joint_control();
+  for (uint32_t rate : {0u, 1u, 1000u, 1001u, UINT32_MAX}) {
+    control.set_update_rate_hz(rate);
+    EXPECT_EQ(ValidateConfig(cfg).ok(), rate == 1 || rate == 1000) << rate;
+  }
+  control.set_update_rate_hz(100);
+  control.clear_joints();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  cfg.mutable_robot()->clear_joint_control();
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, PhysicalLayout{}).ok());
+}
+
+TEST(ValidationTest, MappingPreservesExactJointAndBoardNames) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto& control = *robot.mutable_joint_control();
+  auto& joint = *control.mutable_joints(0);
+  const std::string board = "2nd-arm.bus = 左";
+  const std::string name = "1/肩: pivot's #2";
+  robot.mutable_boards(0)->set_name(board);
+  joint.set_board_name(board);
+  joint.set_actuator_name(name);
+  control.add_vendor_boards(board);
+  PhysicalLayout model;
+  auto* link = model.add_links();
+  link->set_name(name);
+  link->set_joint_type(KinematicLink::REVOLUTE);
+  link->set_upper_limit(4);
+  const auto mapping = ValidateAndResolveJointMapping(cfg, model);
+  ASSERT_TRUE(mapping.ok()) << mapping.status();
+  EXPECT_EQ(mapping->boards.at(board).owner, ControlBoardOwner::kVendor);
+  EXPECT_EQ(mapping->joints.at(0).actuator.actuator_name(), name);
+  EXPECT_EQ(mapping->joints.at(0).actuator.board_name(), board);
+  link->set_name("1/肩: Pivot's #2");
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
+  control.set_vendor_boards(0, "2nd_arm_bus = 左");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, CoordinatedIdentitySurvivesDisplayRenameAndRequiresAnExactModelBinding) {
+  auto cfg = ControlledArm();
+  auto& joint = *cfg.mutable_robot()->mutable_joint_control()->mutable_joints(0);
+  joint.set_id(UINT64_MAX);
+  joint.set_model_joint_name("elbow");
+  PhysicalLayout model;
+  auto* link = model.add_links();
+  link->set_name("elbow");
+  link->set_joint_type(KinematicLink::REVOLUTE);
+  link->set_upper_limit(4);
+  for (const auto* label : {"Left Elbow (Motor #1)", "2 / 左 肘"}) {
+    joint.set_actuator_name(label);
+    const auto mapping = ValidateAndResolveJointMapping(cfg, model);
+    ASSERT_TRUE(mapping.ok()) << mapping.status();
+    const auto& resolved = mapping->joints.at(0);
+    EXPECT_EQ(resolved.actuator.id(), UINT64_MAX);
+    EXPECT_EQ(resolved.actuator.actuator_name(), label);
+    EXPECT_EQ(ModelJointName(resolved.actuator), "elbow");
+    EXPECT_EQ(resolved.channel.index(), 1u);
+    EXPECT_DOUBLE_EQ(resolved.capabilities.position_limits.upper_rad, 3.141592653589793);
+  }
+  joint.set_actuator_name("elbow");
+  joint.set_model_joint_name("Elbow");
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
+  joint.clear_model_joint_name();
+  EXPECT_TRUE(ValidateAndResolveJointMapping(cfg, model).ok());
+}
+
+TEST(ValidationTest, RejectsAmbiguousJointAndBoardNames) {
+  for (const auto& name : std::vector<std::string>{"",
+                                                   " ",
+                                                   " padded",
+                                                   "padded ",
+                                                   "bad\njoint",
+                                                   "tab\tname",
+                                                   std::string("a\0b", 3),
+                                                   "a\u2028b",
+                                                   "\u3000",
+                                                   "a\uFFFEb",
+                                                   "a\uFFFFb",
+                                                   "\xFF"}) {
+    SCOPED_TRACE(name);
+    auto cfg = ControlledArm();
+    auto* robot = cfg.mutable_robot();
+    auto* joint = robot->mutable_joint_control()->mutable_joints(0);
+    joint->set_actuator_name(name);
+    EXPECT_FALSE(ValidateConfig(cfg).ok());
+    joint->set_actuator_name("elbow");
+    joint->set_model_joint_name(name);
+    EXPECT_FALSE(ValidateConfig(cfg).ok());
+    joint->clear_model_joint_name();
+    robot->mutable_boards(0)->set_name(name);
+    joint->set_board_name(name);
+    EXPECT_FALSE(ValidateConfig(cfg).ok());
+  }
+}
+
+TEST(ValidationTest, ResolvesOwnedBindingsInCommandOrderAcrossSharedAndVendorBoards) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto& bus = *robot.mutable_boards(0);
+  auto* channel = bus.add_channels();
+  *channel = bus.channels(0);
+  channel->set_index(23);
+  channel->mutable_servo_bus()->set_servo_id(9);
+  auto& vendor = *robot.add_boards();
+  vendor = bus;
+  vendor.set_name("external");
+  vendor.mutable_comm()->mutable_serial_config()->set_port("/offline/vendor");
+  auto& control = *robot.mutable_joint_control();
+  control.set_update_rate_hz(250);
+  control.add_vendor_boards("external");
+  auto* wrist = control.add_joints();
+  *wrist = control.joints(0);
+  wrist->set_id(42);
+  wrist->set_actuator_name("wrist");
+  wrist->set_board_name("external");
+  wrist->set_channel(23);
+  wrist->set_operational_lower_limit(512);
+  auto* shoulder = control.add_joints();
+  *shoulder = control.joints(0);
+  shoulder->set_id(307);
+  shoulder->set_actuator_name("shoulder");
+  shoulder->set_channel(23);
+  PhysicalLayout model;
+  for (const auto* name : {"shoulder", "wrist", "elbow"}) {
+    auto* link = model.add_links();
+    link->set_name(name);
+    link->set_joint_type(KinematicLink::REVOLUTE);
+    link->set_upper_limit(4);
+  }
+
+  const auto mapping = ValidateAndResolveJointMapping(cfg, model);
+  ASSERT_TRUE(mapping.ok()) << mapping.status();
+  control.mutable_joints()->SwapElements(0, 1);
+  const auto reordered = ValidateAndResolveJointMapping(cfg, model);
+  ASSERT_TRUE(reordered.ok()) << reordered.status();
+  EXPECT_EQ(reordered->joints.front().actuator.id(), 42u);
+  EXPECT_EQ(reordered->joints.front().actuator.board_name(), "external");
+  control.mutable_joints(0)->set_id(101);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  cfg.Clear();
+  model.Clear();
+  EXPECT_EQ(mapping->update_rate_hz, 250u);
+  ASSERT_EQ(mapping->boards.size(), 2u);
+  EXPECT_EQ(mapping->boards.at("bus").owner, ControlBoardOwner::kJoshua);
+  const auto& external = mapping->boards.at("external");
+  EXPECT_EQ(external.owner, ControlBoardOwner::kVendor);
+  EXPECT_EQ(external.type, robot::board::FEETECH_BUS);
+  EXPECT_EQ(external.comm.serial_config().port(), "/offline/vendor");
+  ASSERT_EQ(mapping->joints.size(), 3u);
+  EXPECT_EQ(mapping->joints[0].actuator.id(), 101u);
+  EXPECT_EQ(mapping->joints[1].actuator.id(), 42u);
+  EXPECT_EQ(mapping->joints[2].actuator.id(), 307u);
+  EXPECT_EQ(mapping->joints[0].actuator.actuator_name(), "elbow");
+  EXPECT_EQ(mapping->joints[0].channel.index(), 1u);
+  const auto& resolved = mapping->joints.at(1);
+  EXPECT_EQ(resolved.actuator.actuator_name(), "wrist");
+  EXPECT_EQ(resolved.actuator.board_name(), "external");
+  EXPECT_EQ(resolved.channel.index(), 23u);
+  EXPECT_EQ(resolved.channel.servo_bus().servo_id(), 9u);
+  EXPECT_EQ(resolved.capabilities.joint_type, KinematicLink::REVOLUTE);
+  EXPECT_EQ(resolved.capabilities.command, JointInterface::kPositionRadians);
+  EXPECT_EQ(resolved.capabilities.state, JointInterface::kPositionRadians);
+  EXPECT_DOUBLE_EQ(resolved.capabilities.position_limits.lower_rad, 0.7853981633974483);
+  EXPECT_DOUBLE_EQ(resolved.capabilities.position_limits.upper_rad, 3.141592653589793);
+  EXPECT_EQ(mapping->joints[2].actuator.actuator_name(), "shoulder");
+  EXPECT_EQ(mapping->joints[2].actuator.board_name(), "bus");
+  EXPECT_EQ(mapping->joints[2].channel.index(), 23u);
+}
+
+TEST(ValidationTest, JointControlValidatesModelNamesTypesAndRadianLimitsWithoutMutation) {
+  const auto cfg = ControlledArm();
+  const auto original = cfg.SerializeAsString();
+  PhysicalLayout model;
+  auto& link = *model.add_links();
+  link.set_joint_type(KinematicLink::REVOLUTE);
+  link.set_upper_limit(3.141592653589793);
+  link.set_name("unknown");
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
+  link.set_name("elbow");
+  ASSERT_TRUE(ValidateAndResolveJointMapping(cfg, model).ok());
+  link.set_lower_limit(-0.5);
+  link.set_upper_limit(3.5);
+  const auto mapping = ValidateAndResolveJointMapping(cfg, model);
+  ASSERT_TRUE(mapping.ok()) << mapping.status();
+  ASSERT_EQ(mapping->joints.size(), 1u);
+  const auto& joint = mapping->joints.front();
+  EXPECT_EQ(ModelJointName(joint.actuator), "elbow");
+  EXPECT_DOUBLE_EQ(joint.capabilities.position_limits.lower_rad, 0.0);
+  EXPECT_DOUBLE_EQ(joint.capabilities.position_limits.upper_rad, 3.141592653589793);
+  for (auto type : {KinematicLink::FIXED, KinematicLink::PRISMATIC, KinematicLink::JOINT_INVALID}) {
+    link.set_joint_type(type);
+    EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
+  }
+  link.set_joint_type(KinematicLink::REVOLUTE);
+  link.set_lower_limit(0.01);
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
+  link.set_lower_limit(0);
+  for (double limit :
+       {3.14, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+    link.set_upper_limit(limit);
+    EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
+  }
+  link.set_upper_limit(3.15);
+  *model.add_links() = link;
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
+  EXPECT_EQ(cfg.SerializeAsString(), original);
+}
+
+TEST(ValidationTest, JointControlAppliesIdleCalibrationAndMovementTimeChecks) {
+  auto cfg = ControlledArm();
+  auto* robot = cfg.mutable_robot();
+  auto* joint = robot->mutable_joint_control()->mutable_joints(0);
+  joint->set_operational_lower_limit(858);
+  auto* sts = joint->mutable_sts3215_config();
+  auto* servo = robot->mutable_boards(0)->mutable_channels(0)->mutable_servo_bus();
+  sts->set_idle_position(847);
+  servo->set_move_time_ms(65535);
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  sts->set_idle_position(std::numeric_limits<float>::quiet_NaN());
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  sts->set_idle_position(847);
+  servo->set_move_time_ms(65536);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, JointControlChecksSupportedPositionBindings) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto& joint = *robot.mutable_joint_control()->mutable_joints(0);
+  auto& board = *robot.mutable_boards(0);
+  for (float end : {0.0f, 0.5f, 4095.0f, 4096.0f, std::numeric_limits<float>::quiet_NaN()}) {
+    joint.set_operational_upper_limit(end);
+    EXPECT_EQ(ValidateConfig(cfg).ok(), end == 4095.0f) << end;
+  }
+  joint.set_operational_upper_limit(2048);
+  joint.set_operational_lower_limit(-1);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_operational_lower_limit(0);
+  joint.set_physical_upper_limit(2047);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_physical_upper_limit(4095);
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  joint.set_channel(9);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_channel(1);
+  joint.set_board_name("missing");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_board_name("bus");
+  joint.mutable_sts3215_config()->set_servo_id(2);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.mutable_sts3215_config()->set_servo_id(1);
+  joint.mutable_sts3215_config()->set_move_speed(32768);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.clear_sts3215_config();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.mutable_sts3215_config();
+  joint.mutable_comm();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.clear_comm();
+  joint.mutable_control_policy();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.clear_control_policy();
+  board.set_board_type(robot::board::MOCK);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  board.clear_comm();
+  ASSERT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
+  robot.mutable_joint_control()->add_vendor_boards("bus");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  robot.mutable_joint_control()->clear_vendor_boards();
+  joint.mutable_sts3215_config()->set_hold_position_on_enable(true);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.mutable_sts3215_config()->set_hold_position_on_enable(false);
+  board.mutable_channels(0)->set_drive(robot::board::STEP_DIR);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  board.mutable_channels(0)->mutable_step_dir();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_motor_type(robot::action::MOTOR_STEPPER_NEMA17);
+  joint.mutable_stepper_config();
+  const auto unsupported = ValidateConfig(cfg);
+  EXPECT_EQ(unsupported.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_NE(unsupported.message().find("Unsupported joint control motor"), std::string::npos);
+  EXPECT_EQ(ValidateAndResolveJointMapping(cfg, PhysicalLayout{}).status(), unsupported);
+}
+
+TEST(ValidationTest, JointControlAllowsOneOwnerForMultipleDistinctChannels) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto& board = *robot.mutable_boards(0);
+  auto& control = *robot.mutable_joint_control();
+  auto* channel = board.add_channels();
+  *channel = board.channels(0);
+  channel->set_index(2);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  channel->mutable_servo_bus()->set_servo_id(2);
+  channel->set_index(1);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  channel->set_index(2);
+  auto* second = control.add_joints();
+  *second = control.joints(0);
+  second->set_id(202);
+  second->set_channel(2);
+  second->set_model_joint_name("wrist");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  second->set_actuator_name("wrist");
+  ASSERT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
+  second->set_id(control.joints(0).id());
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  second->clear_id();
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  control.mutable_joints(0)->clear_id();
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  second->set_model_joint_name("elbow");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  second->clear_model_joint_name();
+  second->set_channel(1);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  second->set_channel(2);
+  control.add_vendor_boards("bus");
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  control.add_vendor_boards("bus");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  control.set_vendor_boards(1, "unknown");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, RejectsDuplicateControlBoardNamesEvenWhenOnlyOneHasTheChannel) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto* other = robot.add_boards();
+  other->set_board_type(robot::board::MOCK);
+  other->set_name("other");
+  other->add_channels()->set_index(9);
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  other->set_name("bus");
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  robot.mutable_boards()->SwapElements(0, 1);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+}
+
+TEST(ValidationTest, JointControlRejectsDuplicateMockChannelIndices) {
+  auto cfg = ControlledArm();
+  auto* board = cfg.mutable_robot()->mutable_boards(0);
+  board->set_board_type(robot::board::MOCK);
+  board->clear_comm();
+  auto* second = board->add_channels();
+  *second = board->channels(0);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  second->set_index(2);
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, MappedBoardsRejectUnsupportedFirmwareAndProtocolSettings) {
+  auto cfg = ControlledArm();
+  auto* board = cfg.mutable_robot()->mutable_boards(0);
+  board->mutable_firmware()->set_min_proto_version(4);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  board->set_board_type(robot::board::MOCK);
+  board->clear_comm();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  board->clear_firmware();
+  board->set_protocol(robot::board::JOSHUA_WIRE);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  board->clear_protocol();
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, MockServoChannelsAllowOmittedSettingsButRejectUnrelatedWiring) {
+  auto cfg = ControlledArm();
+  auto* board = cfg.mutable_robot()->mutable_boards(0);
+  board->set_board_type(robot::board::MOCK);
+  board->clear_comm();
+  auto* channel = board->mutable_channels(0);
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  channel->clear_servo_bus();
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  channel->mutable_step_dir();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  channel->mutable_pwm();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  channel->mutable_host_gpio();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  auto* servo = channel->mutable_servo_bus();
+  servo->set_move_time_ms(65535);
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  servo->set_move_time_ms(65536);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  servo->clear_move_time_ms();
+  servo->set_servo_id(254);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  servo->set_servo_id(253);
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, CoordinatedBusExcludesDeclaredBoardPortsAndHostUarts) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto* host = robot.add_boards();
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        name: "host"
+        board_type: HOST_GPIO
+        host_gpio_config { profile_id: "raspberrypi/pi5" profile_version: 1 }
+        peripherals {
+          name: "uart"
+          purpose: "gps"
+          uart {
+            tx { header_pin: 8 }
+            rx { header_pin: 10 }
+            controller: "serial@30000"
+            settings { port: "/offline/gps" baudrate: 115200 }
+          }
+        }
+      )pb",
+      host));
+  auto* uart = host->mutable_peripherals(0)->mutable_uart()->mutable_settings();
+  const auto port = std::filesystem::path(::testing::TempDir()) / "missing-uart";
+  const auto alias = port.parent_path() / "uart-link";
+  std::filesystem::create_symlink(port.filename(), alias);
+  robot.mutable_boards(0)->mutable_comm()->mutable_serial_config()->set_port(port.string());
+  ASSERT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
+  uart->set_port(port.string());
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  robot.mutable_joint_control()->add_vendor_boards("bus");
+  uart->set_port(alias.string());
+  const auto conflict = ValidateConfig(cfg);
+  EXPECT_EQ(conflict.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_NE(conflict.message().find("uart"), std::string::npos);
+  EXPECT_EQ(ValidateAndResolveJointMapping(cfg, PhysicalLayout{}).status(), conflict);
+  uart->set_port("/offline/gps");
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  auto* other = robot.add_boards();
+  *other = robot.boards(0);
+  other->set_name("spare");
+  other->mutable_comm()->mutable_serial_config()->set_port(alias.string());
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  uart->set_port(port.string());
+  robot.clear_joint_control();
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  EXPECT_FALSE(std::filesystem::exists(port));
+  std::filesystem::remove(alias);
+}
+
+TEST(ValidationTest, CoordinatedJointNameCannotAlsoIdentifyALegacyActuatorOnAnotherBus) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto* board = robot.add_boards();
+  *board = robot.boards(0);
+  board->set_name("legacy_bus");
+  board->mutable_comm()->mutable_serial_config()->set_port("/test/legacy_bus");
+  auto* action = robot.mutable_actions()->add_single_actions();
+  action->mutable_node()->set_node_type(ros2::node::ACTUATOR_SUBSCRIBER);
+  action->set_action_type(robot::action::ACTUATOR);
+  auto* actuator = action->mutable_actuator();
+  *actuator = robot.joint_control().joints(0);
+  actuator->set_board_name(board->name());
+  const auto status = ValidateConfig(cfg);
+  EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_NE(status.message().find("elbow"), std::string::npos);
+  actuator->set_actuator_name("legacy_elbow");
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  actuator->set_model_joint_name("unused");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  actuator->clear_model_joint_name();
+  robot.mutable_joint_control()->mutable_joints(0)->set_model_joint_name("legacy_elbow");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, JointControlRejectsSerialAliasesAcrossOwnersAndLegacyNodes) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto& control = *robot.mutable_joint_control();
+  const auto dir = std::filesystem::path(::testing::TempDir()) / "joint-control";
+  std::filesystem::create_directories(dir);
+  const auto alias = dir / "alias";
+  std::filesystem::create_directory_symlink(dir, alias);
+  robot.mutable_boards(0)->mutable_comm()->mutable_serial_config()->set_port(
+      (dir / "offline").string());
+  auto* second = robot.add_boards();
+  *second = robot.boards(0);
+  second->set_name("other");
+  second->mutable_comm()->mutable_serial_config()->set_port((alias / "offline").string());
+  auto* joint = control.add_joints();
+  *joint = control.joints(0);
+  joint->set_id(202);
+  joint->set_actuator_name("other_joint");
+  joint->set_board_name("other");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  control.add_vendor_boards("other");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  const auto vendor_port = dir / "vendor";
+  std::filesystem::create_symlink("offline", vendor_port);
+  second->mutable_comm()->mutable_serial_config()->set_port(vendor_port.string());
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  std::filesystem::remove(vendor_port);
+  second->mutable_comm()->mutable_serial_config()->set_port((dir / "separate").string());
+  EXPECT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
+  control.mutable_joints()->RemoveLast();
+  control.set_vendor_boards(0, "bus");
+  auto* action = robot.mutable_actions()->add_single_actions();
+  action->mutable_node()->set_node_type(ros2::node::ACTUATOR_SUBSCRIBER);
+  action->set_action_type(robot::action::ACTUATOR);
+  *action->mutable_actuator() = control.joints(0);
+  action->mutable_actuator()->set_actuator_name("legacy");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  action->mutable_actuator()->set_board_name("other");
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  second->mutable_comm()->mutable_serial_config()->set_port((alias / "offline").string());
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  EXPECT_FALSE(std::filesystem::exists(dir / "offline"));
+  std::filesystem::remove(alias);
+  std::filesystem::remove(dir);
 }
 
 TEST(ValidationTest, DiscoveryModesAndDomainLimits) {

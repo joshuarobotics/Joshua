@@ -1,9 +1,18 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "config/proto/config.pb.h"
+#include "config/proto/physical_layout.pb.h"
+#include "robot/action/motors/motor_capabilities.h"
+#include "robot/action/proto/action.pb.h"
+#include "robot/board/proto/board.pb.h"
+#include "robot/comm/proto/comm.pb.h"
 
 namespace config {
 
@@ -13,6 +22,34 @@ namespace config {
 // drivers. Sensor config checks and dependency extraction are private to this
 // module; factories retain defensive checks at construction boundaries.
 absl::Status ValidateConfig(const config::Config& config);
+
+using robot::action::JointCapabilities;
+using robot::action::JointInterface;
+
+enum class ControlBoardOwner { kJoshua, kVendor };
+
+struct ResolvedControlBoard {
+  robot::board::BoardType type;
+  robot::comm::Comm comm;
+  ControlBoardOwner owner;
+};
+
+struct ResolvedControlJoint {
+  robot::action::Actuator actuator;
+  robot::board::Channel channel;
+  JointCapabilities capabilities;
+};
+
+struct ResolvedJointMapping {
+  uint32_t update_rate_hz = 0;
+  std::map<std::string, ResolvedControlBoard> boards;
+  std::vector<ResolvedControlJoint> joints;
+};
+
+const std::string& ModelJointName(const robot::action::Actuator& actuator);
+
+absl::StatusOr<ResolvedJointMapping> ValidateAndResolveJointMapping(const Config& config,
+                                                                    const PhysicalLayout& model);
 
 // Shared by preset validation and runtime checks of the inherited domain.
 absl::Status ValidateRos2Network(const Ros2NetworkConfig& config);

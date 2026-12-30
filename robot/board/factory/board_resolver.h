@@ -20,6 +20,10 @@ absl::StatusOr<const robot::board::Board*> ResolveBoardConfig(
     absl::string_view owner,
     absl::string_view board_name);
 
+absl::StatusOr<ResolvedChannelConfig> ResolveChannelConfig(const Board& board,
+                                                           absl::string_view owner,
+                                                           uint32_t channel_index);
+
 // Resolves (board_name, channel) against boards{}, the single implementation
 // of the lookup both ActionFactory and PerceptionFactory need
 // (robot/board/AGENTS.md). `owner` names the thing doing the
