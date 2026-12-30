@@ -285,13 +285,6 @@ absl::Status FeetechBusBoard::Init(const robot::board::Board& config) {
 
   std::map<uint32_t, std::shared_ptr<BoardChannel>> channels;
   for (const auto& channel_config : config.channels()) {
-    if (channels.count(channel_config.index()) > 0) {
-      return absl::InvalidArgumentError(absl::StrCat("Board '",
-                                                     config.name(),
-                                                     "' declares channel index ",
-                                                     channel_config.index(),
-                                                     " more than once."));
-    }
     const auto servo_id = static_cast<uint8_t>(channel_config.servo_bus().servo_id());
     ABSL_ASSIGN_OR_RETURN(bool acknowledge_writes, IdentifyServo(*state, config.name(), servo_id));
     channels[channel_config.index()] = std::make_shared<FeetechBusChannel>(

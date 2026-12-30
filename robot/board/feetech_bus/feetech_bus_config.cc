@@ -8,6 +8,7 @@
 #include "robot/board/feetech_bus/feetech_protocol.h"
 
 namespace robot::board {
+namespace {
 
 absl::Status ValidateFeetechServoConfig(const Board& board, const Channel& channel) {
   const auto& servo = channel.servo_bus();
@@ -27,7 +28,9 @@ absl::Status ValidateFeetechServoConfig(const Board& board, const Channel& chann
   return absl::OkStatus();
 }
 
-absl::Status ValidateFeetechBusConfig(const robot::board::Board& config) {
+}  // namespace
+
+absl::Status ValidateFeetechBusConfig(const Board& config) {
   if (config.protocol() != BOARD_PROTOCOL_UNSPECIFIED) {
     return absl::InvalidArgumentError("FEETECH_BUS does not speak JoshuaWire.");
   }
@@ -52,8 +55,15 @@ absl::Status ValidateFeetechBusConfig(const robot::board::Board& config) {
     return absl::InvalidArgumentError(
         absl::StrCat("FEETECH_BUS board '", config.name(), "' declares no channels."));
   }
+  std::set<uint32_t> seen_indices;
   std::set<uint32_t> seen_servo_ids;
   for (const auto& channel : config.channels()) {
+    if (!seen_indices.insert(channel.index()).second)
+      return absl::InvalidArgumentError(absl::StrCat("Board '",
+                                                     config.name(),
+                                                     "' declares channel index ",
+                                                     channel.index(),
+                                                     " more than once."));
     if (channel.drive() != robot::board::DriveInterface::SERVO_BUS_UART) {
       return absl::InvalidArgumentError(absl::StrCat("FEETECH_BUS board '",
                                                      config.name(),

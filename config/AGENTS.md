@@ -451,8 +451,11 @@ producers must convert normalized outputs before publishing.
 
 STS3215 idle calibration must be finite and in the hardware range of
 0–4095 ticks. It can fall outside the operational range. Omission retains
-zero ticks. Feetech `move_time_ms` must fit the unsigned 16-bit register
-(0–65535 ms). Both constraints are checked before opening a bus.
+zero ticks. Every declared Feetech board must pass the
+[full bus checks](../robot/board/AGENTS.md#feetech-write-recovery)
+offline, including unused channels. Use `SERIAL` with `MESSAGE` transport
+and the `CALLER_SIZED` adapter. Assign unique channel indices and servo
+IDs per bus and keep `move_time_ms` in 0–65535 ms.
 
 ### JoshuaWire host coordinator policy
 

@@ -14,6 +14,15 @@ struct RotaryPositionScale {
     return radians * kUnitsPerRadian;
   }
 
+  constexpr bool IsWithinLimits(double position,
+                                double native_lower,
+                                double native_upper,
+                                bool in_radians) const {
+    if (in_radians)
+      return ToRadians(native_lower) <= position && position <= ToRadians(native_upper);
+    return native_lower <= position && position <= native_upper;
+  }
+
  private:
   static constexpr double kUnitsPerRadian = UnitsPerRevolution / (2.0 * 3.14159265358979323846);
 };

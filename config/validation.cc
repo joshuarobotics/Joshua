@@ -747,10 +747,8 @@ absl::Status ValidateConfig(const config::Config& config) {
     } else if (board.has_host_gpio_config()) {
       return absl::InvalidArgumentError("host_gpio_config requires HOST_GPIO");
     }
-    if (board.board_type() == robot::board::FEETECH_BUS) {
-      for (const auto& channel : board.channels())
-        ABSL_RETURN_IF_ERROR(robot::board::ValidateFeetechServoConfig(board, channel));
-    }
+    if (board.board_type() == robot::board::FEETECH_BUS)
+      ABSL_RETURN_IF_ERROR(robot::board::ValidateFeetechBusConfig(board));
     ABSL_RETURN_IF_ERROR(robot::board::ValidateWatchdogPolicy(board));
     if (board.has_joshua_wire_host_policy()) {
       if (board.comm().comm_type() != robot::comm::SERIAL ||
