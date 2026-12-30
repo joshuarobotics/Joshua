@@ -72,6 +72,8 @@ RUN curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o 
 
 RUN apt-get update && apt-get install -y \
     ros-${ROS_DISTRO}-ros-base \
+    ros-${ROS_DISTRO}-ros2-control=4.* \
+    ros-${ROS_DISTRO}-pluginlib=5.* \
     python3-rosdep \
     python3-colcon-common-extensions \
     build-essential \

@@ -134,6 +134,10 @@ jobs:
       - name: Run Bazel tests in Docker
         run: docker compose run --rm ${{ matrix.service }}
 
+      - name: Install the Jazzy control package and test mock plugin discovery
+        if: matrix.os == 'u24'
+        run: ./scripts/ros2_control_package_test.sh
+
       - name: Validate hardware catalog source references
         run: >-
           docker compose -f docker-compose.yml -f docker-compose.cpu.yml

@@ -18,6 +18,32 @@ ROS utilities. Hardware implementations remain under `robot/`. Reuse topics,
 services, actions, QoS, diagnostics, logging, and rosbag2 before adding parallel
 infrastructure. Keep sensor-specific behavior in its component node or driver.
 
+## Jazzy ros2_control plugin discovery
+
+The optional [control package](control/BUILD) depends on the upstream
+`ros-jazzy-ros2-control` 4.x metapackage (including Controller Manager and
+`hardware_interface`) and `ros-jazzy-pluginlib` 5.x. The Ubuntu 24.04 image
+uses the same major versions. The [package test](../scripts/ros2_control_package_test.sh)
+prints the resolved Debian revisions. The versions tested on amd64 and arm64
+were ros2_control 4.50.0 and pluginlib 5.4.6. Rebuild with the matching
+Jazzy environment when updating these dependencies.
+
+The [smoke executable](control/plugin_smoke.cc) uses pluginlib to construct
+only `mock_components/GenericSystem` as a `hardware_interface::SystemInterface`.
+The instance is destroyed before the loader. It never initializes or activates
+hardware, reads a preset, or starts `ros2_control_node`. The control package
+is separate from the launcher and the hardware drivers. Existing presets on
+both ROS distributions keep their current execution paths.
+
+The [Docker entrypoint](../docker/entrypoint.sh) sources
+`/opt/ros/jazzy/setup.bash`. For each prefix in `AMENT_PREFIX_PATH`, pluginlib
+uses the ament resource index under `share/ament_index/resource_index/`.
+In the Jazzy prefix, `hardware_interface__pluginlib__plugin/hardware_interface`
+points to `share/hardware_interface/mock_components_plugin_description.xml`.
+The declared library resolves to `lib/libmock_components.so`. Keep the sourced
+`LD_LIBRARY_PATH`, including `/opt/ros/jazzy/lib` and the vendor library
+directories, for its dependencies. See the [build and smoke commands](../scripts/AGENTS.md#jazzy-control-package).
+
 ## Component source layout and shared utilities
 
 - Keep each managed component node's complete class and implementation in one
