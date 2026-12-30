@@ -39,9 +39,6 @@ absl::StatusOr<JointCapabilities> ResolveSts3215Capabilities(const Actuator& joi
   const auto& name = joint.actuator_name();
   if (!joint.has_sts3215_config())
     return absl::InvalidArgumentError("Joint " + name + " requires sts3215_config");
-  if (channel.drive_config_case() != board::Channel::DRIVE_CONFIG_NOT_SET &&
-      !channel.has_servo_bus())
-    return absl::InvalidArgumentError("Incompatible servo-bus channel settings for joint " + name);
   ABSL_RETURN_IF_ERROR(ValidateIdlePosition(joint));
   const auto& sts = joint.sts3215_config();
   if (!MatchesServo(sts, channel))

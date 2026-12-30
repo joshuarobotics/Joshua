@@ -364,6 +364,8 @@ absl::StatusOr<ResolvedControlBoard> ResolveControlBoard(const robot::board::Boa
     for (const auto& channel : board.channels()) {
       if (!indices.insert(channel.index()).second)
         return absl::InvalidArgumentError("Duplicate channel index on board " + board.name());
+      if (channel.drive() == robot::board::SERVO_BUS_UART || channel.has_servo_bus())
+        ABSL_RETURN_IF_ERROR(robot::board::ValidateServoBusChannelConfig(board, channel));
     }
   } else if (board.board_type() != robot::board::FEETECH_BUS) {
     return absl::InvalidArgumentError(

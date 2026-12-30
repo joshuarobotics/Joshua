@@ -516,8 +516,9 @@ the board factory can open them directly.
   dots or hyphens. Each joint selects one unique `board_name` and `channel`.
 - Use `MOTOR_STS3215`, `sts3215_config` and a `SERVO_BUS_UART` channel on
   a `FEETECH_BUS` or a transport-free `MOCK` board. The Feetech channel owns
-  the servo ID. Mock channels can omit drive settings. If present, the mapped
-  channel settings must match the servo bus. Leave legacy comm, actuator
+  the servo ID. Mock channels can omit drive settings and servo IDs. Supplied
+  servo settings must match the drive. Nonzero IDs must be 1–253 and
+  movement times 0–65535 ms. Leave legacy comm, actuator
   type and node source policy unset.
   Both command and feedback expose absolute revolute position in radians.
   Native move speed is a device setting, never a velocity command interface.

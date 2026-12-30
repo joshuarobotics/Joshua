@@ -253,6 +253,8 @@ TEST(ValidationTest, JointControlChecksSupportedPositionBindings) {
   joint.mutable_sts3215_config()->set_hold_position_on_enable(false);
   board.mutable_channels(0)->set_drive(robot::board::STEP_DIR);
   EXPECT_FALSE(ValidateConfig(cfg).ok());
+  board.mutable_channels(0)->mutable_step_dir();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
   joint.set_motor_type(robot::action::MOTOR_STEPPER_NEMA17);
   joint.mutable_stepper_config();
   const auto unsupported = ValidateConfig(cfg);
@@ -321,6 +323,16 @@ TEST(ValidationTest, MockServoChannelsAllowOmittedSettingsButRejectUnrelatedWiri
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   channel->mutable_host_gpio();
   EXPECT_FALSE(ValidateConfig(cfg).ok());
+  auto* servo = channel->mutable_servo_bus();
+  servo->set_move_time_ms(65535);
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  servo->set_move_time_ms(65536);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  servo->clear_move_time_ms();
+  servo->set_servo_id(254);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  servo->set_servo_id(253);
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
 }
 
 TEST(ValidationTest, CoordinatedBusExcludesDeclaredBoardPortsAndHostUarts) {
