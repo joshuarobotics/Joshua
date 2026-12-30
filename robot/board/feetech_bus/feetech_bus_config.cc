@@ -1,12 +1,31 @@
 #include "robot/board/feetech_bus/feetech_bus_config.h"
 
 #include <cstdint>
+#include <limits>
 #include <set>
 
 #include "absl/strings/str_cat.h"
 #include "robot/board/feetech_bus/feetech_protocol.h"
 
 namespace robot::board {
+
+absl::Status ValidateFeetechServoConfig(const Board& board, const Channel& channel) {
+  const auto& servo = channel.servo_bus();
+  if (!feetech::IsValidServoId(servo.servo_id()))
+    return absl::InvalidArgumentError(absl::StrCat("Feetech board '",
+                                                   board.name(),
+                                                   "' channel ",
+                                                   channel.index(),
+                                                   " requires servo_bus.servo_id in [1, 253]"));
+  if (servo.move_time_ms() > std::numeric_limits<uint16_t>::max())
+    return absl::InvalidArgumentError(
+        absl::StrCat("Feetech board '",
+                     board.name(),
+                     "' channel ",
+                     channel.index(),
+                     " requires servo_bus.move_time_ms in [0, 65535]"));
+  return absl::OkStatus();
+}
 
 absl::Status ValidateFeetechBusConfig(const robot::board::Board& config) {
   if (config.protocol() != BOARD_PROTOCOL_UNSPECIFIED) {
@@ -42,13 +61,8 @@ absl::Status ValidateFeetechBusConfig(const robot::board::Board& config) {
                                                      channel.index(),
                                                      " must use the SERVO_BUS_UART drive."));
     }
-    if (!feetech::IsValidServoId(channel.servo_bus().servo_id())) {
-      return absl::InvalidArgumentError(absl::StrCat("FEETECH_BUS board '",
-                                                     config.name(),
-                                                     "' channel ",
-                                                     channel.index(),
-                                                     " requires servo_bus.servo_id in [1, 253]."));
-    }
+    const auto status = ValidateFeetechServoConfig(config, channel);
+    if (!status.ok()) return status;
     if (!seen_servo_ids.insert(channel.servo_bus().servo_id()).second) {
       return absl::InvalidArgumentError(absl::StrCat("FEETECH_BUS board '",
                                                      config.name(),

@@ -90,6 +90,17 @@ TEST_F(FeetechBusBoardTest, InitIdentifiesEveryConfiguredServo) {
   EXPECT_EQ(transport_->exchange_calls_, 3);
 }
 
+TEST_F(FeetechBusBoardTest, InitRejectsMovementTimeOverflowBeforeIdentification) {
+  auto config = MakeArmBusBoard();
+  config.mutable_channels(0)->mutable_servo_bus()->set_move_time_ms(65536);
+  FeetechBusBoard board;
+  EXPECT_EQ(board.Init(config).code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(transport_->exchange_calls_, 0);
+  config.mutable_channels(0)->mutable_servo_bus()->set_move_time_ms(65535);
+  QueueIdentifyAcks(5);
+  EXPECT_TRUE(board.Init(config).ok());
+}
+
 TEST_F(FeetechBusBoardTest, InitFailsWhenServoDoesNotRespond) {
   // No queued responses: FakeCallerSizedMessageTransport::SendAndReceive returns zero bytes.
   FeetechBusBoard board;

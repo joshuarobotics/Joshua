@@ -17,7 +17,6 @@
 #include "robot/board/factory/board_resolver.h"
 #include "robot/board/factory/motor_channel_validation.h"
 #include "robot/board/feetech_bus/feetech_bus_config.h"
-#include "robot/board/feetech_bus/feetech_protocol.h"
 #include "robot/board/joshua_wire/coordinator_policy.h"
 #include "robot/board/peripheral/board_resources.h"
 #include "robot/board/pin/pin_resource.h"
@@ -839,15 +838,8 @@ absl::Status ValidateConfig(const config::Config& config) {
       return absl::InvalidArgumentError("host_gpio_config requires HOST_GPIO");
     }
     if (board.board_type() == robot::board::FEETECH_BUS) {
-      for (const auto& channel : board.channels()) {
-        if (!robot::board::feetech::IsValidServoId(channel.servo_bus().servo_id()))
-          return absl::InvalidArgumentError(
-              absl::StrCat("Feetech board '",
-                           board.name(),
-                           "' channel ",
-                           channel.index(),
-                           " requires servo_bus.servo_id in [1, 253]"));
-      }
+      for (const auto& channel : board.channels())
+        ABSL_RETURN_IF_ERROR(robot::board::ValidateFeetechServoConfig(board, channel));
     }
     ABSL_RETURN_IF_ERROR(robot::board::ValidateWatchdogPolicy(board));
     if (board.has_joshua_wire_host_policy()) {
@@ -929,10 +921,9 @@ absl::Status ValidateConfig(const Config& config, const PhysicalLayout& model) {
     if (link.joint_type() != KinematicLink::REVOLUTE)
       return absl::InvalidArgumentError("Joint " + name + " requires a revolute model in radians");
     if (!std::isfinite(link.lower_limit()) || !std::isfinite(link.upper_limit()) ||
-        joint.operational_lower_limit() / robot::action::kSts3215TicksPerRadian <
+        robot::action::Sts3215TicksToRadians(joint.operational_lower_limit()) <
             link.lower_limit() ||
-        joint.operational_upper_limit() / robot::action::kSts3215TicksPerRadian >
-            link.upper_limit())
+        robot::action::Sts3215TicksToRadians(joint.operational_upper_limit()) > link.upper_limit())
       return absl::InvalidArgumentError("Operational limits exceed model bounds for joint " + name);
   }
   return absl::OkStatus();

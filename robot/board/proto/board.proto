@@ -65,7 +65,7 @@ message StepDirConfig {
 
 message ServoBusConfig {
   uint32 servo_id = 1;
-  // Feetech "Moving Time" register value (ms), pushed once as a
+  // Feetech "Moving Time" register value (0..65535 ms), pushed once as a
   // CONFIGURE_CHANNEL tunable at board Init and bundled into every goal
   // position write thereafter (robot/board/AGENTS.md).
   uint32 move_time_ms = 2;

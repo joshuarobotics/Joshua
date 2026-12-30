@@ -26,7 +26,6 @@ cc_library(
         "//robot/board/factory:board_resolver",
         "//robot/board/factory:motor_channel_validation",
         "//robot/board/feetech_bus:feetech_bus_config",
-        "//robot/board/feetech_bus:feetech_protocol",
         "//robot/board/joshua_wire:coordinator_policy",
         "//robot/board/peripheral:board_resources",
         "//robot/board/pin:pin_resource",

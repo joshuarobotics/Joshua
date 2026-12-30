@@ -22,6 +22,11 @@ stop. Normal disable releases the actuator and preserves an existing
 interlock. Only explicit recovery can acknowledge a completed stop. See the
 [ROS control lifecycle](../../ros2/AGENTS.md#shared-control-lifecycle).
 
+STS3215 position limits are inclusive. The driver compares a command to
+limits in the command's declared units before sending native ticks to the
+channel. Use the [shared conversion](motors/drivers/sts3215_units.h) for
+command limits and feedback so exact endpoints survive a radian round trip.
+
 For STS3215, `hold_position_on_enable: true` requests a measured-position
 hold on explicit enable. The driver supplies its operational limits and configured
 `move_speed` on each hold enable. The channel restores that speed under the bus

@@ -328,6 +328,16 @@ TEST(ValidationTest, FeetechServoIdsMustFitAnIndividualWireAddress) {
   }
 }
 
+TEST(ValidationTest, FeetechMoveTimeMustFitTheWireRegister) {
+  for (auto cfg : {MakeConfig(), ControlledArm()}) {
+    auto* servo = cfg.mutable_robot()->mutable_boards(0)->mutable_channels(0)->mutable_servo_bus();
+    for (uint32_t ms : {0u, 65535u, 65536u, UINT32_MAX}) {
+      servo->set_move_time_ms(ms);
+      EXPECT_EQ(ValidateConfig(cfg).ok(), ms <= 65535) << ms;
+    }
+  }
+}
+
 TEST(ValidationTest, ValidatesNamedReplayOnlyWhenConfigured) {
   Config config;
   auto* policy = config.mutable_ai()->mutable_action_policy();

@@ -65,31 +65,31 @@ absl::Status Sts3215Driver::SetAction(const robot::action::ActionPacket& action_
       }
 
     case robot::action::ActionPacket::kJoint: {
-      auto command = action_packet.joint();
+      const auto& command = action_packet.joint();
       auto validation = ValidateJointCommand(command, action_config_.actuator_name());
       if (!validation.ok()) return validation;
       // Validate every field before issuing any channel writes.
       if (command.units() == JointCommand::SI && (command.has_velocity() || command.has_effort()))
         return absl::UnimplementedError("STS3215 driver has no SI velocity/effort contract");
-      if (command.position_encoding() == JointCommand::POSITION_SI) {
-        if (command.has_position()) {
-          command.set_position(command.position() * kSts3215TicksPerRadian);
-          command.set_position_encoding(JointCommand::POSITION_NATIVE);
-        }
-      } else if (command.position_encoding() != JointCommand::POSITION_NATIVE) {
+      const bool radians = command.position_encoding() == JointCommand::POSITION_SI;
+      if (!radians && command.position_encoding() != JointCommand::POSITION_NATIVE) {
         return absl::InvalidArgumentError(
             "Driver requires resolved native or SI position encoding");
       }
       if (command.has_effort())
         return absl::UnimplementedError(
             "STS3215 driver has no effort control; use presets for torque enable/disable");
-      for (double value : {command.position(), command.velocity(), command.effort()}) {
+      const double ticks = radians ? Sts3215RadiansToTicks(command.position()) : command.position();
+      for (double value : {ticks, command.velocity(), command.effort()}) {
         if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max() ||
             (value != 0 && static_cast<float>(value) == 0))
           return absl::OutOfRangeError("STS3215 joint value exceeds native float range");
       }
-      if (command.has_position() && (command.position() < operational_lower_limit_ ||
-                                     command.position() > operational_upper_limit_))
+      const auto limit = [radians](double native) {
+        return radians ? Sts3215TicksToRadians(native) : native;
+      };
+      if (command.has_position() && (command.position() < limit(operational_lower_limit_) ||
+                                     command.position() > limit(operational_upper_limit_)))
         return absl::InvalidArgumentError("STS3215 position is outside operational limits");
       if ((command.has_velocity() && command.velocity() < 0) ||
           (command.has_effort() && command.effort() < 0))
@@ -102,7 +102,7 @@ absl::Status Sts3215Driver::SetAction(const robot::action::ActionPacket& action_
         auto status = SetTorque(static_cast<float>(command.effort()));
         if (!status.ok()) return status;
       }
-      if (command.has_position()) return SetPosition(static_cast<float>(command.position()));
+      if (command.has_position()) return SetPosition(static_cast<float>(ticks));
       return absl::OkStatus();
     }
     case robot::action::ActionPacket::ACTION_TYPE_NOT_SET:

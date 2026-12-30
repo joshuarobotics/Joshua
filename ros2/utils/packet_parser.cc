@@ -147,7 +147,7 @@ absl::Status EncodePosition(float value,
                             Message& message) {
   if constexpr (std::is_same_v<Message, sensor_msgs::msg::JointState>) {
     ABSL_ASSIGN_OR_RETURN(auto radians,
-                          CheckedNumber<double>(value / robot::action::kSts3215TicksPerRadian));
+                          CheckedNumber<double>(robot::action::Sts3215TicksToRadians(value)));
     message.name = {name};
     message.position = {radians};
     ABSL_ASSIGN_OR_RETURN(message.header.stamp, ToRosTimestamp(timestamp));

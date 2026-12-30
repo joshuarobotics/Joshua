@@ -5,6 +5,7 @@
 
 namespace robot::board {
 
+absl::Status ValidateFeetechServoConfig(const Board& board, const Channel& channel);
 absl::Status ValidateFeetechBusConfig(const Board& config);
 
-}
+}  // namespace robot::board

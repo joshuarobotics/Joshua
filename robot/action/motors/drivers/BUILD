@@ -27,6 +27,7 @@ cc_test(
     srcs = ["sts3215_driver_test.cc"],
     deps = [
         ":sts3215_driver",
+        ":sts3215_units",
         "//config/proto:robot_cc_proto",
         "//robot/action/proto:action_packet_cc_proto",
         "//robot/board/interfaces:board_interfaces",
