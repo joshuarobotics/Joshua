@@ -117,16 +117,37 @@ The normative topology and qualification rules live in
 
 ## Component integration with ros2_control
 
-Joshua's initial control backend is designed around `ros2_control`. The goal
-is to let teams add or replace a hardware component without rewriting their
-controller. Joshua owns component selection, compatibility checks and
-qualification. Reusing Controller Manager keeps scheduling and controller
-switching out of the device drivers.
+Joshua has selected `ros2_control` on Jazzy as its first optional control backend.
+Starting with one version of the hardware and controller APIs keeps the
+integration and qualification work focused. Core Joshua supports both
+Humble and Jazzy without installing `ros2_control`.
 
 This is a design decision for new integrations. Existing presets keep their
 current execution paths. See [supported components](SUPPORTED_COMPONENTS.md)
 for implemented capabilities and [epic #215](https://github.com/joshuarobotics/Joshua/issues/215)
 for outstanding work.
+
+### Replacing the control backend
+
+Keep two changes independent. A compatible device swap must preserve the
+controller's contract. A backend swap, including a future native Joshua
+engine, must preserve the robot definition, Joshua drivers and protocols,
+application code, policy semantics and simulation behavior.
+
+The backend depends on Joshua interfaces. Core libraries must build without
+backend headers or libraries. Keep backend dependencies, plugin names,
+generated ROS declarations, controller parameters, lifecycle translations
+and startup commands together in the integration. Derive declarations from
+the validated preset. A backend choice or its settings can change without
+redefining joints, channels, units, capabilities, rates or limits.
+
+Use the existing [action](../robot/action/AGENTS.md), board, [policy](../ai/AGENTS.md)
+and [simulation](../simulation/AGENTS.md) interfaces. Keep command admission,
+fault latching and explicit recovery testable independently of ROS lifecycle
+callbacks. Extend an existing contract when a concrete integration needs it.
+Run one control scheduler. Replacing it requires a new backend and its own
+qualification. Vendor plugins tied to one engine require a compatible
+replacement or an explicit unsupported-device error before opening a bus.
 
 ### Ownership at the hardware boundary
 
@@ -134,7 +155,7 @@ for outstanding work.
 | --- | --- |
 | Robot setup | Joshua validates the protobuf configuration before opening devices. Derive ROS hardware declarations from the same mapping and check them against the robot description. |
 | Process lifecycle | The [launcher](../launcher/AGENTS.md) supervises processes, readiness, rollback and shutdown. |
-| Control cycle | Controller Manager schedules reads, controller updates and writes. Resource Manager loads plugins and arbitrates command interfaces. |
+| Control cycle | The selected backend owns scheduling and interface claims. With ros2_control, Controller Manager schedules reads, updates and writes. Resource Manager loads plugins and arbitrates claims. |
 | Device access | A Joshua adapter delegates to [board sessions](../robot/board/AGENTS.md), or a vendor plugin owns the connection directly. Choose one owner per physical bus. |
 | Policy execution | Joshua owns observation order, freshness, inference and action limits. The controller submits validated commands through claimed interfaces. |
 
@@ -153,8 +174,12 @@ failed write cannot establish whether a device stopped.
 ### Reviewing a change
 
 Reference the stable work ID and #215 in each implementation PR. Close only
-the corresponding work issue. Document changes to resource ownership,
-timing, failure handling and compatibility in the affected directory contract.
+the corresponding work issue. Describe which files and settings would change
+if the backend were removed. Show that core builds and affected behavior
+tests pass without ros2_control, then test the adapter separately with it
+installed. Identify backend-specific devices and gaps in the evidence.
+Document changes to resource ownership, timing, failure handling and
+compatibility in the affected directory contract.
 Keep delivery status in the epic and record physical test evidence in the
 [hardware catalog](hardware_catalog/AGENTS.md).
 
