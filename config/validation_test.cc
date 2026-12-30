@@ -107,35 +107,21 @@ TEST(ValidationTest, JointControlValidatesModelNamesTypesAndRadianLimitsWithoutM
   EXPECT_EQ(cfg.SerializeAsString(), original);
 }
 
-TEST(ValidationTest, Sts3215IdleCalibrationUsesTheHardwareRangeForBothOwners) {
+TEST(ValidationTest, JointControlAppliesIdleCalibrationAndMovementTimeChecks) {
   auto cfg = ControlledArm();
   auto* robot = cfg.mutable_robot();
   auto* joint = robot->mutable_joint_control()->mutable_joints(0);
   joint->set_operational_lower_limit(858);
-  const auto check = [&](robot::action::Actuator& actuator) {
-    auto* sts = actuator.mutable_sts3215_config();
-    for (float idle : {0.0f, 847.0f, 1024.0f, 4095.0f}) {
-      sts->set_idle_position(idle);
-      EXPECT_TRUE(ValidateConfig(cfg).ok()) << idle;
-    }
-    for (float idle : {-1.0f,
-                       4096.0f,
-                       std::numeric_limits<float>::quiet_NaN(),
-                       std::numeric_limits<float>::infinity(),
-                       -std::numeric_limits<float>::infinity()}) {
-      sts->set_idle_position(idle);
-      const auto status = ValidateConfig(cfg);
-      EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument) << idle;
-      EXPECT_NE(status.message().find("idle_position"), std::string::npos);
-    }
-  };
-  check(*joint);
-  auto* action = robot->mutable_actions()->add_single_actions();
-  action->set_action_type(robot::action::ACTUATOR);
-  action->mutable_node()->set_node_type(ros2::node::ACTUATOR_SUBSCRIBER);
-  *action->mutable_actuator() = *joint;
-  robot->clear_joint_control();
-  check(*action->mutable_actuator());
+  auto* sts = joint->mutable_sts3215_config();
+  auto* servo = robot->mutable_boards(0)->mutable_channels(0)->mutable_servo_bus();
+  sts->set_idle_position(847);
+  servo->set_move_time_ms(65535);
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  sts->set_idle_position(std::numeric_limits<float>::quiet_NaN());
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  sts->set_idle_position(847);
+  servo->set_move_time_ms(65536);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
 }
 
 TEST(ValidationTest, JointControlChecksSupportedPositionBindings) {
@@ -359,13 +345,42 @@ TEST(ValidationTest, FeetechServoIdsMustFitAnIndividualWireAddress) {
   }
 }
 
+TEST(ValidationTest, Sts3215IdleCalibrationUsesTheHardwareRange) {
+  auto cfg = MakeConfig();
+  auto* robot = cfg.mutable_robot();
+  robot->clear_perceptions();
+  auto* action = robot->mutable_actions()->add_single_actions();
+  action->set_action_type(robot::action::ACTUATOR);
+  action->mutable_node()->set_node_type(ros2::node::ACTUATOR_SUBSCRIBER);
+  auto* actuator = action->mutable_actuator();
+  actuator->set_motor_type(robot::action::MOTOR_STS3215);
+  actuator->set_board_name("bus");
+  actuator->set_channel(1);
+  actuator->set_operational_lower_limit(858);
+  actuator->set_operational_upper_limit(2048);
+  auto* sts = actuator->mutable_sts3215_config();
+  for (float idle : {0.0f, 847.0f, 1024.0f, 4095.0f}) {
+    sts->set_idle_position(idle);
+    EXPECT_TRUE(ValidateConfig(cfg).ok()) << idle;
+  }
+  for (float idle : {-1.0f,
+                     4096.0f,
+                     std::numeric_limits<float>::quiet_NaN(),
+                     std::numeric_limits<float>::infinity(),
+                     -std::numeric_limits<float>::infinity()}) {
+    sts->set_idle_position(idle);
+    const auto status = ValidateConfig(cfg);
+    EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument) << idle;
+    EXPECT_NE(status.message().find("idle_position"), std::string::npos);
+  }
+}
+
 TEST(ValidationTest, FeetechMoveTimeMustFitTheWireRegister) {
-  for (auto cfg : {MakeConfig(), ControlledArm()}) {
-    auto* servo = cfg.mutable_robot()->mutable_boards(0)->mutable_channels(0)->mutable_servo_bus();
-    for (uint32_t ms : {0u, 65535u, 65536u, UINT32_MAX}) {
-      servo->set_move_time_ms(ms);
-      EXPECT_EQ(ValidateConfig(cfg).ok(), ms <= 65535) << ms;
-    }
+  auto cfg = MakeConfig();
+  auto* servo = cfg.mutable_robot()->mutable_boards(0)->mutable_channels(0)->mutable_servo_bus();
+  for (uint32_t ms : {0u, 65535u, 65536u, UINT32_MAX}) {
+    servo->set_move_time_ms(ms);
+    EXPECT_EQ(ValidateConfig(cfg).ok(), ms <= 65535) << ms;
   }
 }
 

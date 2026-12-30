@@ -449,6 +449,11 @@ while JointState uses SI and selects the configured actuator by message name.
 Position encoding remains inside JointCommand for internal consumers. Scalar
 producers must convert normalized outputs before publishing.
 
+STS3215 idle calibration must be finite and in the hardware range of
+0–4095 ticks. It can fall outside the operational range. Omission retains
+zero ticks. Feetech `move_time_ms` must fit the unsigned 16-bit register
+(0–65535 ms). Both constraints are checked before opening a bus.
+
 ### JoshuaWire host coordinator policy
 
 For a Joshua `FRAME_STREAM` board, `joshua_wire_host_policy` configures the shared
@@ -506,9 +511,6 @@ mapped bus, even through a serial alias. Several joints can share one board.
   the servo ID. Leave legacy comm, actuator type and node source policy unset.
   Both command and feedback expose absolute revolute position in radians.
   Native move speed is a device setting, never a velocity command interface.
-- For both legacy and coordinated STS3215 actuators, `idle_position` is a
-  finite calibration value in the hardware range of 0–4095 ticks. It can
-  fall outside the operational range. Omission retains zero ticks.
 - Supply strictly increasing operational limits in whole ticks from 0 to
   4095. Both physical limits zero means unspecified. If supplied they must
   contain the operational range. The [shared motor conversion](../robot/action/motors/drivers/sts3215_units.h)
