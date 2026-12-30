@@ -147,13 +147,15 @@ STS3215 requires `move_speed` in 1–32767. Readback publishes a complete board
 sample in radians. The mock initializes from the generated state values.
 
 Supply one fresh position per joint on the board for each command batch.
-Activation, deactivation and interface switches clear pending commands.
+Activation, deactivation and a switch of any interface on the board clear
+the entire pending batch.
 A write consumes the batch once. All unset (NaN) values send no new target.
 A partial batch or driver rejection faults the system before any target
 writes. A bus failure can still interrupt a batch after earlier writes.
-Faults inhibit further commands and attempt disable in reverse activation
-order, including the joint whose activation failed. An unconfirmed disable
-blocks reuse of that instance. Cleanup releases motors before the board
+Faults inhibit further commands. The channel rolls back its own failed
+activation. The adapter disables successfully activated joints in reverse
+order. Unconfirmed rollback or disable blocks reuse of that instance.
+Cleanup releases motors before the board
 without issuing idle targets or shutting down unrelated boards.
 
 Run `./scripts/ros2_control_package_test.sh` for the parser, fake bus and

@@ -147,14 +147,15 @@ CallbackReturn BoardSystem::on_activate(const rclcpp_lifecycle::State&) {
   if (!board_ || faulted_ || enabled_ || disable_failed_) return CallbackReturn::ERROR;
   ClearCommands();
   for (auto& joint : joints_) {
-    ++enabled_;
     const auto result = board_config_->board_type() == robot::board::MOCK
                             ? joint.motor->SetTorque(1)
                             : joint.motor->EnableAtPresentPosition();
     if (!result.ok()) {
+      if (absl::IsAborted(result)) disable_failed_ = true;
       Fault(JointError(joint.key, result));
       return CallbackReturn::ERROR;
     }
+    ++enabled_;
   }
   const auto status = ReadPositions();
   if (status.ok()) return CallbackReturn::SUCCESS;
@@ -215,8 +216,10 @@ return_type BoardSystem::perform_command_mode_switch(const std::vector<std::stri
   for (const auto& joint : joints_) {
     if (!joint.command) return return_type::ERROR;
     if (std::find(stop.begin(), stop.end(), joint.key) != stop.end() ||
-        std::find(start.begin(), start.end(), joint.key) != start.end())
-      set_command(joint.command, std::numeric_limits<double>::quiet_NaN(), true);
+        std::find(start.begin(), start.end(), joint.key) != start.end()) {
+      ClearCommands();
+      break;
+    }
   }
   return return_type::OK;
 }

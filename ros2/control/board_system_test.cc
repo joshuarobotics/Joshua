@@ -1,6 +1,8 @@
 #include "ros2/control/board_system.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -90,10 +92,10 @@ class BoardSystemTest : public testing::Test {
     EXPECT_EQ(opens, 0);
   }
 
-  void ConfigureFeetech() {
+  void ConfigureFeetech(uint8_t elbow_return_level = 1) {
     UseFeetech();
     ASSERT_NO_FATAL_FAILURE(Initialize());
-    wire->Identify(11);
+    wire->Identify(11, elbow_return_level);
     wire->Identify(12);
     Positions();
     ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
@@ -105,10 +107,10 @@ class BoardSystemTest : public testing::Test {
     wire->Reply(11, {0, 3});
   }
 
-  void ActivateFeetech() {
-    ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
+  void ActivateFeetech(uint8_t elbow_return_level = 1) {
+    ASSERT_NO_FATAL_FAILURE(ConfigureFeetech(elbow_return_level));
     wire->Hold(12, 1024, 100);
-    wire->Hold(11, 768, 100);
+    wire->Hold(11, 768, 100, elbow_return_level);
     Positions();
     ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
   }
@@ -243,23 +245,88 @@ TEST_F(BoardSystemTest, FailureIdentifyingSecondServoReleasesBusForExplicitRetry
   EXPECT_EQ(opens, 2);
 }
 
-TEST_F(BoardSystemTest, PartialEnableDisablesAttemptedMotorsInReverseOrder) {
+TEST_F(BoardSystemTest, PartialSwitchDiscardsTheWholePendingBoardCommand) {
+  ASSERT_NO_FATAL_FAILURE(ActivateFeetech());
+  const auto before = wire->written_.size();
+  Command(0.7, 1.1);
+  ASSERT_EQ(system.perform_command_mode_switch({}, {"other/position"}), return_type::OK);
+  EXPECT_DOUBLE_EQ(commands[1]->get_optional().value(), 1.1);
+  ASSERT_EQ(system.perform_command_mode_switch({}, {"wrist/position"}), return_type::OK);
+  EXPECT_EQ(system.write(time, period), return_type::OK);
+  EXPECT_EQ(wire->written_.size(), before);
+  Command(0.5, 1.2);
+  ASSERT_EQ(system.perform_command_mode_switch({"wrist/position"}, {}), return_type::OK);
+  ASSERT_TRUE(commands[0]->set_value(0.3));
+  EXPECT_TRUE(std::isnan(commands[1]->get_optional().value()));
+  wire->Reply(11);
+  wire->Reply(12);
+  EXPECT_EQ(system.write(time, period), return_type::ERROR);
+  ASSERT_EQ(wire->written_.size(), before + 2);
+  EXPECT_EQ(wire->written_[before], ft::BuildWritePacket(11, ft::kRegTorqueEnable, {0}));
+}
+
+TEST_F(BoardSystemTest, WrongModelOnlyDisablesPreviouslyActivatedJoints) {
   ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
   wire->Hold(12, 1024, 100);
-  wire->Reply(11, {9, 3});
+  wire->Reply(11, {1, 0});
   wire->Reply(11, {0});
   wire->Reply(11, {0, 0, 255, 15});
-  wire->Reply(11, {0});
-  wire->Reply(11, {0, 0, 0, 0});
+  wire->Reply(12);
+  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+  const auto& packets = wire->written_;
+  EXPECT_EQ(
+      std::count(
+          packets.begin(), packets.end(), ft::BuildWritePacket(11, ft::kRegTorqueEnable, {0})),
+      0);
+  EXPECT_EQ(packets.back(), ft::BuildWritePacket(12, ft::kRegTorqueEnable, {0}));
+  EXPECT_EQ(system.on_error(state), CallbackReturn::SUCCESS);
+}
+
+TEST_F(BoardSystemTest, FailedHoldRollsBackEachJointOnceInReverseOrder) {
+  ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
+  wire->Hold(12, 1024, 100);
+  wire->HoldPreflight(11, 768);
+  wire->Reply(11);
+  wire->Reply(11, {0, 3, 0, 0, 90, 0});
+  wire->Reply(11, {0, 3, 0, 0});
   wire->Reply(11);
   wire->Reply(12);
   EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
-  const auto size = wire->written_.size();
+  const auto& packets = wire->written_;
+  const auto size = packets.size();
   ASSERT_GE(size, 2u);
+  EXPECT_EQ(
+      std::count(
+          packets.begin(), packets.end(), ft::BuildWritePacket(11, ft::kRegTorqueEnable, {0})),
+      1);
   EXPECT_EQ(wire->written_[size - 2], ft::BuildWritePacket(11, ft::kRegTorqueEnable, {0}));
   EXPECT_EQ(wire->written_.back(), ft::BuildWritePacket(12, ft::kRegTorqueEnable, {0}));
   EXPECT_EQ(system.write(time, period), return_type::ERROR);
   EXPECT_EQ(system.on_error(state), CallbackReturn::SUCCESS);
+}
+
+TEST_F(BoardSystemTest, FailedFirstHoldWithUnconfirmedRollbackBlocksReuse) {
+  ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
+  wire->HoldPreflight(12, 1024);
+  wire->QueueResponse({});
+  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(wire->write_calls_, 1);
+  EXPECT_EQ(wire->written_.back(), ft::BuildWritePacket(12, ft::kRegTorqueEnable, {0}));
+  EXPECT_EQ(system.on_error(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_configure(state), CallbackReturn::ERROR);
+}
+
+TEST_F(BoardSystemTest, StillEnabledSendOnlyServoBlocksReuseAndUnwindsOtherJoint) {
+  ASSERT_NO_FATAL_FAILURE(ActivateFeetech(0));
+  const auto before = wire->written_.size();
+  wire->Reply(11, {1});
+  wire->Reply(12);
+  EXPECT_EQ(system.on_deactivate(state), CallbackReturn::ERROR);
+  ASSERT_EQ(wire->written_.size(), before + 3);
+  EXPECT_EQ(wire->written_[before + 1], ft::BuildReadPacket(11, ft::kRegTorqueEnable, 1));
+  EXPECT_EQ(wire->written_.back(), ft::BuildWritePacket(12, ft::kRegTorqueEnable, {0}));
+  EXPECT_EQ(system.on_error(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_configure(state), CallbackReturn::ERROR);
 }
 
 TEST_F(BoardSystemTest, RejectsPartialCommandWithoutReusingAnEarlierTarget) {
