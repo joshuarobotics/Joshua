@@ -74,7 +74,7 @@ TEST(ValidationTest, JointControlIsOptInAndRequiresAValidRateAndBindings) {
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   cfg.mutable_robot()->clear_joint_control();
   EXPECT_TRUE(ValidateConfig(cfg).ok());
-  EXPECT_FALSE(ValidateConfig(cfg, PhysicalLayout{}).ok());
+  EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, PhysicalLayout{}).ok());
 }
 
 TEST(ValidationTest, JointControlValidatesModelNamesTypesAndRadianLimitsWithoutMutation) {
@@ -85,25 +85,33 @@ TEST(ValidationTest, JointControlValidatesModelNamesTypesAndRadianLimitsWithoutM
   link.set_joint_type(KinematicLink::REVOLUTE);
   link.set_upper_limit(3.141592653589793);
   link.set_name("unknown");
-  EXPECT_FALSE(ValidateConfig(cfg, model).ok());
+  EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
   link.set_name("elbow");
-  ASSERT_TRUE(ValidateConfig(cfg, model).ok()) << ValidateConfig(cfg, model);
+  ASSERT_TRUE(ValidateAndResolveJointLimits(cfg, model).ok());
+  link.set_lower_limit(-0.5);
+  link.set_upper_limit(3.5);
+  const auto limits = ValidateAndResolveJointLimits(cfg, model);
+  ASSERT_TRUE(limits.ok()) << limits.status();
+  ASSERT_EQ(limits->size(), 1u);
+  ASSERT_EQ(limits->count("elbow"), 1u);
+  EXPECT_DOUBLE_EQ(limits->at("elbow").lower_rad, 0.0);
+  EXPECT_DOUBLE_EQ(limits->at("elbow").upper_rad, 3.141592653589793);
   for (auto type : {KinematicLink::FIXED, KinematicLink::PRISMATIC, KinematicLink::JOINT_INVALID}) {
     link.set_joint_type(type);
-    EXPECT_FALSE(ValidateConfig(cfg, model).ok());
+    EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
   }
   link.set_joint_type(KinematicLink::REVOLUTE);
   link.set_lower_limit(0.01);
-  EXPECT_FALSE(ValidateConfig(cfg, model).ok());
+  EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
   link.set_lower_limit(0);
   for (double limit :
        {3.14, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
     link.set_upper_limit(limit);
-    EXPECT_FALSE(ValidateConfig(cfg, model).ok());
+    EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
   }
   link.set_upper_limit(3.15);
   *model.add_links() = link;
-  EXPECT_FALSE(ValidateConfig(cfg, model).ok());
+  EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
   EXPECT_EQ(cfg.SerializeAsString(), original);
 }
 

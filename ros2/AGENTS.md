@@ -81,8 +81,9 @@ docker compose run --rm build-control-u24-x86 bazel run \
 ```
 
 `robot.urdf` adds one system per referenced board. Each joint carries its
-channel and exports a position command with minimum and maximum in radians
-and a position state in radians. The output passes the Jazzy hardware
+channel and exports position commands and state in radians. The mapper
+takes the command limits directly from `config::ValidateAndResolveJointLimits`.
+The output passes the Jazzy hardware
 description parser before generation succeeds.
 
 | Bus owner | Hardware declaration |

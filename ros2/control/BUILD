@@ -57,7 +57,6 @@ cc_library(
     deps = [
         "//config:validation",
         "//config/proto:config_cc_proto",
-        "//robot/action/motors/drivers:sts3215_units",
         "//robot/board/factory:board_resolver",
         "//utils:status_macros",
         "@abseil-cpp//absl/status",

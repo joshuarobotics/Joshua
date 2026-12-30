@@ -915,7 +915,8 @@ absl::Status ValidateConfig(const config::Config& config) {
   return absl::OkStatus();
 }
 
-absl::Status ValidateConfig(const Config& config, const PhysicalLayout& model) {
+absl::StatusOr<JointLimitsByName> ValidateAndResolveJointLimits(const Config& config,
+                                                                const PhysicalLayout& model) {
   ABSL_RETURN_IF_ERROR(ValidateConfig(config));
   if (!config.robot().has_joint_control())
     return absl::InvalidArgumentError("Mapping requires robot.joint_control");
@@ -924,6 +925,7 @@ absl::Status ValidateConfig(const Config& config, const PhysicalLayout& model) {
     if (link.name().empty() || !links.emplace(link.name(), &link).second)
       return absl::InvalidArgumentError("Missing or duplicate model joint: " + link.name());
   }
+  JointLimitsByName limits;
   for (const auto& joint : config.robot().joint_control().joints()) {
     const auto& name = joint.actuator_name();
     const auto it = links.find(name);
@@ -931,13 +933,15 @@ absl::Status ValidateConfig(const Config& config, const PhysicalLayout& model) {
     const auto& link = *it->second;
     if (link.joint_type() != KinematicLink::REVOLUTE)
       return absl::InvalidArgumentError("Joint " + name + " requires a revolute model in radians");
+    const JointPositionLimits range{
+        robot::action::Sts3215TicksToRadians(joint.operational_lower_limit()),
+        robot::action::Sts3215TicksToRadians(joint.operational_upper_limit())};
     if (!std::isfinite(link.lower_limit()) || !std::isfinite(link.upper_limit()) ||
-        robot::action::Sts3215TicksToRadians(joint.operational_lower_limit()) <
-            link.lower_limit() ||
-        robot::action::Sts3215TicksToRadians(joint.operational_upper_limit()) > link.upper_limit())
+        range.lower_rad < link.lower_limit() || range.upper_rad > link.upper_limit())
       return absl::InvalidArgumentError("Operational limits exceed model bounds for joint " + name);
+    limits.emplace(name, range);
   }
-  return absl::OkStatus();
+  return limits;
 }
 
 absl::Status ValidateRos2Network(const Ros2NetworkConfig& config) {

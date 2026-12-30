@@ -520,10 +520,11 @@ mapped bus, even through a serial alias. Several joints can share one board.
   supply the matching implementation or reject the mapping.
 
 `ValidateConfig(config)` checks these bindings without opening devices.
-`ValidateConfig(config, model)` also requires the mapped joints in a supplied
-`PhysicalLayout` with revolute limits in radians covering the operational
-range. Geometry stays in the model. The backend imports the joint metadata
-and derives its own declarations. Mapping does not schedule or start a node.
+`ValidateAndResolveJointLimits(config, model)` runs the same checks and
+requires a revolute joint in the supplied `PhysicalLayout` for each binding.
+It returns the operational limits in radians by joint name only if they fit
+the model bounds. Geometry stays in the model. Each backend consumes the
+validated limits directly. Mapping does not schedule or start a node.
 
 ## Control policy
 

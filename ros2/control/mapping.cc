@@ -13,7 +13,6 @@
 #include "config/validation.h"
 #include "hardware_interface/component_parser.hpp"
 #include "re2/re2.h"
-#include "robot/action/motors/drivers/sts3215_units.h"
 #include "robot/board/factory/board_resolver.h"
 #include "tinyxml2.h"
 #include "utils/status_macros.h"
@@ -115,7 +114,7 @@ absl::StatusOr<ControlDescription> MapJointControl(
         "Expected one URDF robot without existing ros2_control blocks");
   const auto& control = config.robot().joint_control();
   ABSL_ASSIGN_OR_RETURN(auto model, ReadJoints(*robot, control));
-  ABSL_RETURN_IF_ERROR(config::ValidateConfig(config, model));
+  ABSL_ASSIGN_OR_RETURN(auto limits, config::ValidateAndResolveJointLimits(config, model));
   if (vendor_plugins.size() != static_cast<size_t>(control.vendor_boards_size()))
     return absl::InvalidArgumentError("Provide exactly one plugin per vendor board");
   for (const auto& name : control.vendor_boards()) {
@@ -144,10 +143,9 @@ absl::StatusOr<ControlDescription> MapJointControl(
     }
     auto* command = element->InsertNewChildElement("command_interface");
     command->SetAttribute("name", "position");
-    Param(command, "min")
-        ->SetText(robot::action::Sts3215TicksToRadians(joint.operational_lower_limit()));
-    Param(command, "max")
-        ->SetText(robot::action::Sts3215TicksToRadians(joint.operational_upper_limit()));
+    const auto& range = limits.at(joint.actuator_name());
+    Param(command, "min")->SetText(range.lower_rad);
+    Param(command, "max")->SetText(range.upper_rad);
     element->InsertNewChildElement("state_interface")->SetAttribute("name", "position");
     names.push_back("'" + joint.actuator_name() + "'");
   }
