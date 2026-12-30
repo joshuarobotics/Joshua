@@ -8,7 +8,7 @@ case "$arch" in
   *) echo "Usage: $0 [x86|arm64]" >&2; exit 2 ;;
 esac
 
-service="build-u24-$arch"
+service="build-control-u24-$arch"
 TARGET=//ros2/control:ros2_control_pkg docker compose run --rm "$service"
 image=$(docker compose config --images "$service")
 package="$PWD/dist/u24/$arch/joshua-ros2-control.deb"

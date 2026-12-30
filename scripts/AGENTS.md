@@ -124,18 +124,27 @@ TARGET=//launcher:joshua_main_pkg docker compose run --rm build-u24-arm64
 
 ## Jazzy control package
 
+The default Humble and Jazzy images build and test Joshua without
+`ros2_control`. CI runs the [dependency check](ros2_control_boundary_test.sh)
+in each image. Reproduce it with
+`docker compose run --rm test-u24 ./scripts/ros2_control_boundary_test.sh`
+or substitute `test-u22`. The check rejects an installed control stack and
+any explicit Bazel dependency from outside the adapter into its subtree or
+control libraries. A temporary package exercises forbidden dependencies
+on an adapter target, source file and both libraries.
+
 Build and test the [optional ros2_control package](../ros2/AGENTS.md#jazzy-ros2_control-plugin-discovery)
 from the repository root. On Ubuntu 24.04 x86-64, use
 
 ```bash
-docker compose build joshua-u24
+docker compose build build-control-u24-x86
 ./scripts/ros2_control_package_test.sh
 ```
 
 For ARM64, use a native ARM64 host or Docker with ARM64 emulation enabled.
 
 ```bash
-docker compose build joshua-u24-arm64
+docker compose build build-control-u24-arm64
 ./scripts/ros2_control_package_test.sh arm64
 ```
 
@@ -149,8 +158,8 @@ The test succeeds only when both checks pass. It provides no physical or
 control-loop evidence.
 
 To build just the artifact, run
-`TARGET=//ros2/control:ros2_control_pkg docker compose run --rm build-u24-x86`
-or substitute `build-u24-arm64`. The Debian package uses the project
+`TARGET=//ros2/control:ros2_control_pkg docker compose run --rm build-control-u24-x86`
+or substitute `build-control-u24-arm64`. The Debian package uses the project
 `VERSION` and declares ROS dependencies for apt. Install it in a matching
 Noble environment with the ROS 2 apt repository configured. Source
 `/opt/ros/jazzy/setup.bash` before running `joshua-ros2-control-smoke`.

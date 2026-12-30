@@ -1011,17 +1011,25 @@ cc_library(
     ],
 )
 
+_CONTROL_VISIBILITY = ["@@//ros2/control:__subpackages__"]
+_CONTROL_COMPATIBILITY = [] if "{distro}" == "jazzy" and glob(
+    ["opt/ros/{distro}/include/hardware_interface/hardware_interface/system_interface.hpp"],
+    allow_empty = True,
+) else ["@platforms//:incompatible"]
+
 cc_library(
     name = "pluginlib",
     hdrs = glob([
         "opt/ros/{distro}/include/class_loader/**/*.hpp",
         "opt/ros/{distro}/include/pluginlib/**/*.hpp",
-    ]),
+    ], allow_empty = True),
     includes = [
         "opt/ros/{distro}/include/class_loader",
         "opt/ros/{distro}/include/pluginlib",
     ],
     linkopts = ["-lclass_loader", "-lconsole_bridge", "-ltinyxml2"],
+    target_compatible_with = _CONTROL_COMPATIBILITY,
+    visibility = _CONTROL_VISIBILITY,
     deps = [":ament_index_cpp", ":rcpputils", ":rcutils"],
 )
 
@@ -1044,7 +1052,8 @@ cc_library(
     hdrs = glob([path + "/**/*" for path in _HARDWARE_INCLUDES], allow_empty = True),
     includes = _HARDWARE_INCLUDES,
     linkopts = ["-lhardware_interface"],
-    target_compatible_with = {control_compatibility},
+    target_compatible_with = _CONTROL_COMPATIBILITY,
+    visibility = _CONTROL_VISIBILITY,
     deps = [":rclcpp", ":std_msgs"],
 )
 
@@ -1073,7 +1082,6 @@ cc_library(
     # Format the template with the correct distro and dependencies
     build_content = build_content_template.format(
         distro = ros_distro,
-        control_compatibility = [] if ros_distro == "jazzy" else ["@platforms//:incompatible"],
         service_msgs_dep = service_msgs_dep,
         type_description_interfaces_dep = type_description_interfaces_dep,
         rosidl_dynamic_typesupport_dep = rosidl_dynamic_typesupport_dep,

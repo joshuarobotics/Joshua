@@ -20,10 +20,22 @@ infrastructure. Keep sensor-specific behavior in its component node or driver.
 
 ## Jazzy ros2_control plugin discovery
 
+Keep `ros2_control` dependencies in `//ros2/control/...`. Adapters consume
+Joshua's validated configuration and hardware, policy and simulation
+interfaces. Keep ROS plugin classes, controller parameters and lifecycle
+translation inside the adapter. Replacing the engine must preserve the
+robot definition, command semantics, fault handling and shared bus ownership.
+Record any vendor plugin that would need replacement.
+
+Only this subtree can depend on the Bazel `hardware_interface` and
+`pluginlib` targets. The [boundary test](../scripts/ros2_control_boundary_test.sh)
+checks the core images and explicit Bazel edges, including an invalid
+consumer. Review runtime lookups and configuration separately.
+
 The optional [control package](control/BUILD) depends on the upstream
 `ros-jazzy-ros2-control` 4.x metapackage (including Controller Manager and
-`hardware_interface`) and `ros-jazzy-pluginlib` 5.x. The Ubuntu 24.04 image
-uses the same major versions. The [package test](../scripts/ros2_control_package_test.sh)
+`hardware_interface`) and `ros-jazzy-pluginlib` 5.x. The optional Jazzy
+control image uses the same major versions. The [package test](../scripts/ros2_control_package_test.sh)
 prints the resolved Debian revisions. The versions tested on amd64 and arm64
 were ros2_control 4.50.0 and pluginlib 5.4.6. Rebuild with the matching
 Jazzy environment when updating these dependencies.
