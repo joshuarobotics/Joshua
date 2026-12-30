@@ -13,9 +13,8 @@
 
 #include "absl/strings/str_cat.h"
 #include "re2/re2.h"
-#include "robot/action/motors/position_units.h"
+#include "robot/action/motors/motor_capabilities.h"
 #include "robot/board/factory/board_resolver.h"
-#include "robot/board/factory/motor_channel_validation.h"
 #include "robot/board/feetech_bus/feetech_bus_config.h"
 #include "robot/board/joshua_wire/coordinator_policy.h"
 #include "robot/board/peripheral/board_resources.h"
@@ -359,61 +358,6 @@ absl::StatusOr<std::vector<Connection>> ResolveConnections(
   return connections;
 }
 
-absl::Status ValidateSts3215IdlePosition(const robot::action::Actuator& actuator) {
-  if (!robot::action::IsSts3215SingleTurnPosition(actuator.sts3215_config().idle_position()))
-    return absl::InvalidArgumentError(
-        "Actuator " + actuator.actuator_name() +
-        " requires a finite sts3215_config.idle_position in [0, 4095] ticks");
-  return absl::OkStatus();
-}
-
-absl::StatusOr<JointCapabilities> ResolveSts3215Capabilities(
-    const robot::action::Actuator& joint, const robot::board::ResolvedChannelConfig& binding) {
-  const auto& name = joint.actuator_name();
-  if (!joint.has_sts3215_config())
-    return absl::InvalidArgumentError("Joint " + name + " requires sts3215_config");
-  ABSL_RETURN_IF_ERROR(ValidateSts3215IdlePosition(joint));
-  const auto& sts = joint.sts3215_config();
-  if (sts.servo_id() && sts.servo_id() != binding.channel->servo_bus().servo_id())
-    return absl::InvalidArgumentError("Mismatched servo_id for joint " + name);
-  if (sts.move_speed() > 32767 ||
-      (sts.hold_position_on_enable() &&
-       (!sts.move_speed() || binding.board->board_type() != robot::board::FEETECH_BUS)))
-    return absl::InvalidArgumentError("Invalid STS3215 speed or hold policy for joint " + name);
-  const double lower = joint.operational_lower_limit();
-  const double upper = joint.operational_upper_limit();
-  if (!(0 <= lower && lower < upper && upper <= 4095) || lower != std::trunc(lower) ||
-      upper != std::trunc(upper))
-    return absl::InvalidArgumentError(
-        "Joint " + name + " requires ordered integer operational limits in [0, 4095] ticks");
-  if ((joint.physical_lower_limit() || joint.physical_upper_limit()) &&
-      !(0 <= joint.physical_lower_limit() && joint.physical_lower_limit() <= lower &&
-        upper <= joint.physical_upper_limit() && joint.physical_upper_limit() <= 4095))
-    return absl::InvalidArgumentError("Inconsistent physical limits for joint " + name);
-  return JointCapabilities{KinematicLink::REVOLUTE,
-                           JointInterface::kPositionRadians,
-                           JointInterface::kPositionRadians,
-                           {robot::action::kSts3215Ticks.ToRadians(lower),
-                            robot::action::kSts3215Ticks.ToRadians(upper)}};
-}
-
-absl::StatusOr<JointCapabilities> ResolveJointCapabilities(
-    const robot::action::Actuator& joint, const robot::board::ResolvedChannelConfig& binding) {
-  if (joint.actuator_type() != robot::action::ACTUATOR_INVALID || joint.has_comm() ||
-      joint.has_control_policy())
-    return absl::InvalidArgumentError("Joint " + joint.actuator_name() +
-                                      " requires a board-bound actuator without node policy");
-  ABSL_RETURN_IF_ERROR(
-      robot::board::ValidateMotorChannel(joint.motor_type(), binding.channel->drive()));
-  switch (joint.motor_type()) {
-    case robot::action::MOTOR_STS3215:
-      return ResolveSts3215Capabilities(joint, binding);
-    default:
-      return absl::InvalidArgumentError("Unsupported joint control motor for " +
-                                        joint.actuator_name());
-  }
-}
-
 absl::StatusOr<ResolvedControlBoard> ResolveControlBoard(const robot::board::Board& board) {
   if (board.board_type() == robot::board::MOCK && !board.has_comm()) {
     std::set<uint32_t> indices;
@@ -465,7 +409,13 @@ absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
     ABSL_ASSIGN_OR_RETURN(
         const auto binding,
         robot::board::ResolveChannelConfig(robot.boards(), name, board_name, joint.channel()));
-    ABSL_ASSIGN_OR_RETURN(auto capabilities, ResolveJointCapabilities(joint, binding));
+    if (joint.actuator_type() != robot::action::ACTUATOR_INVALID || joint.has_comm() ||
+        joint.has_control_policy())
+      return absl::InvalidArgumentError("Joint " + name +
+                                        " requires a board-bound actuator without node policy");
+    ABSL_ASSIGN_OR_RETURN(auto capabilities,
+                          robot::action::ResolveMotorCapabilities(
+                              joint, binding.board->board_type(), *binding.channel));
     mapping.joints.push_back({joint, *binding.channel, capabilities});
   }
   for (const auto& action : robot.actions().single_actions()) {
@@ -895,30 +845,7 @@ absl::StatusOr<ResolvedJointMapping> ValidateAndResolveConfig(const Config& conf
           "Legacy am243_config is retired; endpoint fields belong in comm.ethercat_config");
   }
   for (const auto& action : robot.actions().single_actions()) {
-    const auto& actuator = action.actuator();
-    if (actuator.motor_type() == robot::action::MOTOR_STS3215)
-      ABSL_RETURN_IF_ERROR(ValidateSts3215IdlePosition(actuator));
-    const auto& sts = actuator.sts3215_config();
-    if (sts.hold_position_on_enable()) {
-      ABSL_ASSIGN_OR_RETURN(
-          auto channel,
-          robot::board::ResolveChannelConfig(
-              robot.boards(), actuator.actuator_name(), actuator.board_name(), actuator.channel()));
-      if (action.action_type() != robot::action::ACTUATOR ||
-          actuator.motor_type() != robot::action::MOTOR_STS3215 ||
-          channel.board->board_type() != robot::board::FEETECH_BUS ||
-          channel.channel->drive() != robot::board::SERVO_BUS_UART ||
-          !channel.channel->has_servo_bus() ||
-          (sts.servo_id() && sts.servo_id() != channel.channel->servo_bus().servo_id()))
-        return absl::InvalidArgumentError(
-            "Position hold requires a matching Feetech STS3215 channel");
-      if (!(0 <= actuator.operational_lower_limit() &&
-            actuator.operational_lower_limit() < actuator.operational_upper_limit() &&
-            actuator.operational_upper_limit() <= 4095) ||
-          !sts.move_speed() || sts.move_speed() > 32767)
-        return absl::InvalidArgumentError(
-            "STS3215 position hold requires single-turn limits and positive speed");
-    }
+    ABSL_RETURN_IF_ERROR(robot::action::ValidateSingleActionMotor(action, robot.boards()));
     if (action.node().node_type() == ros2::node::BOARD_PUBSUB &&
         (!action.has_actuator() || action.action_type() != robot::action::ACTUATOR ||
          (action.actuator().motor_type() != robot::action::MOTOR_STS3215 &&

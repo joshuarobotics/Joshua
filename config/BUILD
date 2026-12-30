@@ -22,10 +22,9 @@ cc_library(
     deps = [
         "//config/proto:config_cc_proto",
         "//config/proto:physical_layout_cc_proto",
-        "//robot/action/motors:position_units",
+        "//robot/action/motors:motor_capabilities",
         "//robot/action/proto:action_cc_proto",
         "//robot/board/factory:board_resolver",
-        "//robot/board/factory:motor_channel_validation",
         "//robot/board/feetech_bus:feetech_bus_config",
         "//robot/board/joshua_wire:coordinator_policy",
         "//robot/board/peripheral:board_resources",

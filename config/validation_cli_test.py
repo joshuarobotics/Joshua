@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -467,9 +468,14 @@ robot {
                         "validator depends on perception implementation",
                     )
                 if label.startswith("//robot/action/") and "/proto:" not in label:
+                    if re.fullmatch(
+                        r"//robot/action/motors:[a-z0-9_]+_capabilities\.(cc|h)", label
+                    ):
+                        continue
                     self.assertIn(
                         label,
                         {
+                            "//robot/action/motors:motor_capabilities",
                             "//robot/action/motors:position_units",
                             "//robot/action/motors:position_units.h",
                         },

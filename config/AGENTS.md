@@ -6,13 +6,13 @@ contract for `config/`; child directories inherit it unless they add local rules
 
 ## Architecture contract and validation ownership
 
-- All static configuration validation rules belong in
-  [validation.cc](validation.cc), exposed through `config::ValidateConfig` in
-  [validation.h](validation.h). This includes field ranges, required fields,
-  supported combinations, references, node assignments, topics, and resource
-  ownership constraints. Keep focused private helpers in that same `.cc` file;
-  do not add parallel acceptance policy in driver, factory, ROS 2, launcher,
-  UI, or tool directories.
+- [validation.cc](validation.cc) owns static configuration policy, exposed
+  through `config::ValidateConfig` in [validation.h](validation.h). Keep field
+  ranges, required fields, references, supported combinations, node assignments,
+  topics and resource ownership checks in private helpers here. Delegate
+  motor-specific constraints and coordinated joint capabilities to the
+  [motor layer](../robot/action/AGENTS.md). Do not add parallel acceptance
+  policy in driver, factory, ROS 2, launcher, UI or tool directories.
 - Keep parsing, validation, and construction separate. `LoadConfig` parses the
   protobuf; `ValidateConfig` checks its semantics; factories and nodes consume
   validated configuration. Launchers, direct node entrypoints, CLIs, and external
@@ -58,11 +58,11 @@ contract for `config/`; child directories inherit it unless they add local rules
   Validate checked-in presets affected by schema or default changes without
   launching Joshua.
 
-The existing validator still delegates some pure checks to board, comm, audio,
-and packet helpers. That legacy dependency is not a second authority: new rules
-belong in `ValidateConfig`; migrate a helper with its callers and tests rather
-than copying it. Config schemas may reference other protobuf declarations;
-validation must not gain a runtime device or process dependency. The CLI
+The validator delegates pure checks to motor, board, comm, audio and packet
+helpers. Reuse the owning helper from `ValidateConfig`. Migrate a helper
+with its callers and tests instead of copying it. Config schemas may
+reference other protobuf declarations.
+Validation must not gain a runtime device or process dependency. The CLI
 inspection target currently bundles factory enumeration separately from pure
 validation; preserve that separation.
 
@@ -533,12 +533,12 @@ command order. Each joint specifies its model type, command and state
 interfaces, and operational limits. `ValidateAndResolveJointLimits` remains
 available for consumers that only need the bounds by name.
 
-Keep device-specific capability checks and conversion to interface units in
-focused helpers in [validation.cc](validation.cc). Reuse the motor/drive
-compatibility check and the driver's unit scale. A registered driver alone
-does not qualify a motor for coordinated control. Unsupported combinations
-fail before a backend receives a mapping. Resolution opens no devices,
-creates no drivers and starts no nodes.
+After resolving a board and channel, pass the actuator, board type and
+channel to [`ResolveMotorCapabilities`](../robot/action/motors/motor_capabilities.h).
+Compare the returned joint type and limits with the model here. Keep motor
+dispatch, native ranges and unit conversion in [robot/action](../robot/action/AGENTS.md).
+Unsupported combinations fail before a backend receives a mapping. Resolution
+opens no devices, creates no drivers and starts no nodes.
 
 ## Control policy
 

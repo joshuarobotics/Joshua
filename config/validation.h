@@ -9,6 +9,7 @@
 #include "absl/status/statusor.h"
 #include "config/proto/config.pb.h"
 #include "config/proto/physical_layout.pb.h"
+#include "robot/action/motors/motor_capabilities.h"
 #include "robot/action/proto/action.pb.h"
 #include "robot/board/proto/board.pb.h"
 #include "robot/comm/proto/comm.pb.h"
@@ -22,20 +23,11 @@ namespace config {
 // module; factories retain defensive checks at construction boundaries.
 absl::Status ValidateConfig(const config::Config& config);
 
-struct JointPositionLimits {
-  double lower_rad;
-  double upper_rad;
-};
+using robot::action::JointCapabilities;
+using robot::action::JointInterface;
+using robot::action::JointPositionLimits;
 
-enum class JointInterface { kPositionRadians };
 enum class ControlBoardOwner { kJoshua, kVendor };
-
-struct JointCapabilities {
-  KinematicLink::JointType joint_type;
-  JointInterface command;
-  JointInterface state;
-  JointPositionLimits position_limits;
-};
 
 struct ResolvedControlBoard {
   robot::board::BoardType type;
