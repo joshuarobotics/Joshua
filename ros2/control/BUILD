@@ -75,6 +75,7 @@ cc_binary(
         ":mapping",
         "//config:config_utils",
         "//utils:status_macros",
+        "@abseil-cpp//absl/cleanup",
         "@abseil-cpp//absl/status",
     ],
 )

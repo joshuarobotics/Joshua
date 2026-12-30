@@ -104,6 +104,14 @@ and [forward command controller](https://control.ros.org/jazzy/doc/ros2_controll
 for position. The command array follows preset order, including across
 boards. Regenerate both files after editing the preset or model.
 
+The generator locks the output directory against other generator runs and
+stages both files there. Existing outputs must be writable, distinct regular
+files. If publishing the YAML fails, the generator restores the previous
+URDF or removes the newly created one. A failed rollback reports the
+retained staging directory for recovery. Read both outputs only after a
+successful run. The two file replacements are separate operations, so a
+concurrent reader or an interruption between them can see a mixed pair.
+
 This command performs offline configuration only. It does not install or
 load hardware or controller plugins, probe devices or launch the manager.
 The Joshua board class is a declaration for the adapter. A vendor class is

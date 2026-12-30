@@ -1,3 +1,8 @@
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -5,7 +10,10 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <system_error>
+#include <utility>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "config/config_utils.h"
 #include "ros2/control/mapping.h"
@@ -13,11 +21,89 @@
 
 namespace {
 
+namespace fs = std::filesystem;
+
+absl::Status StageFile(const fs::path& target,
+                       const fs::path& staged,
+                       const std::string& contents) {
+  const auto original = fs::status(target);
+  constexpr auto writes = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+  if (fs::exists(original) &&
+      ((original.permissions() & writes) == fs::perms::none || access(target.c_str(), W_OK) != 0))
+    return absl::PermissionDeniedError("Cannot replace read-only output: " + target.string());
+  std::ofstream file(staged);
+  file << contents;
+  file.close();
+  if (!file) return absl::InternalError("Cannot stage output: " + target.string());
+  if (fs::exists(original))
+    fs::permissions(staged,
+                    original.permissions() &
+                        (fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all));
+  return absl::OkStatus();
+}
+
+absl::Status WriteArtifacts(const fs::path& dir,
+                            const fs::path& preset,
+                            const fs::path& model,
+                            const ros2_control_adapter::ControlDescription& output) {
+  fs::create_directories(dir);
+  const int fd = open(dir.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return absl::InternalError("Cannot open output directory: " + dir.string());
+  absl::Cleanup close_directory = [fd] { close(fd); };
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0)
+    return absl::UnavailableError("Cannot lock output directory: " + dir.string());
+
+  const auto description = dir / "robot.urdf";
+  const auto parameters = dir / "controllers.yaml";
+  for (const auto& path : {description, parameters}) {
+    if (fs::is_symlink(path) ||
+        (fs::exists(path) && (!fs::is_regular_file(path) || fs::equivalent(path, preset) ||
+                              fs::equivalent(path, model))))
+      return absl::InvalidArgumentError("Invalid output path: " + path.string());
+  }
+  const bool replace = fs::exists(description);
+  if (replace && fs::exists(parameters) && fs::equivalent(description, parameters))
+    return absl::InvalidArgumentError("robot.urdf and controllers.yaml must be distinct files");
+
+  auto pattern = (dir / ".joint-control-XXXXXX").string();
+  if (!mkdtemp(pattern.data()))
+    return absl::InternalError("Cannot stage control artifacts in " + dir.string());
+  const fs::path staging(pattern);
+  absl::Cleanup cleanup = [&staging] {
+    std::error_code ignored;
+    fs::remove_all(staging, ignored);
+  };
+  const auto new_description = staging / description.filename();
+  const auto new_parameters = staging / parameters.filename();
+  const auto previous = staging / "previous.urdf";
+  ABSL_RETURN_IF_ERROR(StageFile(description, new_description, output.urdf));
+  ABSL_RETURN_IF_ERROR(StageFile(parameters, new_parameters, output.controllers_yaml));
+  if (replace) fs::create_hard_link(description, previous);
+  fs::rename(new_description, description);
+  std::error_code error;
+  fs::rename(new_parameters, parameters, error);
+  if (!error) return absl::OkStatus();
+
+  std::error_code rollback;
+  if (replace)
+    fs::rename(previous, description, rollback);
+  else
+    fs::remove(description, rollback);
+  if (rollback) {
+    std::move(cleanup).Cancel();
+    return absl::InternalError(
+        "Cannot publish controllers.yaml or restore robot.urdf. "
+        "Retained staging directory: " +
+        staging.string());
+  }
+  return absl::InternalError("Cannot publish controllers.yaml: " + error.message());
+}
+
 absl::Status Generate(int argc, char** argv) {
   if (argc < 4)
     return absl::InvalidArgumentError(
         "Usage: map_joint_control PRESET MODEL.urdf OUTPUT_DIR [BOARD=VENDOR_PLUGIN ...]");
-  if (!std::filesystem::is_regular_file(argv[1]) || !std::filesystem::is_regular_file(argv[2]))
+  if (!fs::is_regular_file(argv[1]) || !fs::is_regular_file(argv[2]))
     return absl::InvalidArgumentError("Preset and model must be regular files");
   ABSL_ASSIGN_OR_RETURN(auto config, config::config_util::LoadConfig(argv[1]));
   std::ifstream model(argv[2]);
@@ -32,28 +118,7 @@ absl::Status Generate(int argc, char** argv) {
       return absl::InvalidArgumentError("Expected unique BOARD=VENDOR_PLUGIN arguments");
   }
   ABSL_ASSIGN_OR_RETURN(auto output, ros2_control_adapter::MapJointControl(config, urdf, plugins));
-  const std::filesystem::path dir(argv[3]);
-  std::filesystem::create_directories(dir);
-  const auto description_path = dir / "robot.urdf";
-  const auto parameters_path = dir / "controllers.yaml";
-  for (const auto& path : {description_path, parameters_path}) {
-    if (std::filesystem::is_symlink(path) ||
-        (std::filesystem::exists(path) &&
-         (!std::filesystem::is_regular_file(path) || std::filesystem::equivalent(path, argv[1]) ||
-          std::filesystem::equivalent(path, argv[2]))))
-      return absl::InvalidArgumentError("Invalid output path: " + path.string());
-  }
-  if (std::filesystem::exists(description_path) && std::filesystem::exists(parameters_path) &&
-      std::filesystem::equivalent(description_path, parameters_path))
-    return absl::InvalidArgumentError("robot.urdf and controllers.yaml must be distinct files");
-  std::ofstream description(description_path);
-  std::ofstream parameters(parameters_path);
-  description << output.urdf;
-  parameters << output.controllers_yaml;
-  description.close();
-  parameters.close();
-  if (!description || !parameters) return absl::InternalError("Cannot write control artifacts");
-  return absl::OkStatus();
+  return WriteArtifacts(argv[3], argv[1], argv[2], output);
 }
 
 }  // namespace
