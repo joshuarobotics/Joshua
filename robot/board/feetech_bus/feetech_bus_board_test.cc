@@ -120,6 +120,15 @@ TEST_F(FeetechBusBoardTest, InitRejectsWrongBoardType) {
   EXPECT_EQ(board.Init(config).code(), absl::StatusCode::kInvalidArgument);
 }
 
+TEST_F(FeetechBusBoardTest, InitRejectsMissingBaudrateBeforeCreatingTransport) {
+  auto config = MakeArmBusBoard();
+  config.mutable_comm()->mutable_serial_config()->clear_baudrate();
+  FeetechBusBoard board;
+  EXPECT_EQ(board.Init(config).code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(transport_creations_, 0);
+  EXPECT_EQ(transport_->exchange_calls_, 0);
+}
+
 TEST_F(FeetechBusBoardTest, InitRejectsWrongSerialAdapterBeforeSending) {
   for (auto adapter : {robot::comm::SERIAL_MESSAGE_ADAPTER_UNSPECIFIED, robot::comm::JOSHUA_WIRE}) {
     auto config = MakeArmBusBoard();

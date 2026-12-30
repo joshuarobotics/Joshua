@@ -10,6 +10,33 @@
 #include "absl/status/status.h"
 
 namespace robot::comm {
+namespace {
+
+namespace fs = std::filesystem;
+
+absl::StatusOr<std::string> MissingDeviceKey(fs::path path) {
+  constexpr int kMaxSymlinks = 40;
+  std::error_code error;
+  for (int links = 0; links <= kMaxSymlinks; ++links) {
+    auto prefix = path;
+    auto status = fs::symlink_status(prefix, error);
+    while (status.type() == fs::file_type::not_found && prefix.has_relative_path()) {
+      prefix = prefix.parent_path();
+      status = fs::symlink_status(prefix, error);
+    }
+    if (error) break;
+    if (!fs::is_symlink(status)) return "path:" + path.string();
+    auto target = fs::read_symlink(prefix, error);
+    if (error) break;
+    if (prefix != path) target /= path.lexically_relative(prefix);
+    path = fs::weakly_canonical(prefix.parent_path() / target, error);
+    if (error) break;
+  }
+  return absl::UnavailableError("Cannot resolve missing serial port '" + path.string() +
+                                "': " + (error ? error.message() : "too many symbolic links"));
+}
+
+}  // namespace
 
 absl::StatusOr<SerialDeviceIdentity> ResolveSerialDeviceIdentity(const std::string& port) {
   if (port.empty() || port.find('\0') != std::string::npos)
@@ -36,7 +63,9 @@ absl::StatusOr<SerialDeviceIdentity> ResolveSerialDeviceIdentity(const std::stri
   if (stat_error != ENOENT)
     return absl::UnavailableError("Cannot identify serial port '" + port + "': " +
                                   std::error_code(stat_error, std::generic_category()).message());
-  return SerialDeviceIdentity{path.string(), "path:" + path.string()};
+  auto key = MissingDeviceKey(path);
+  if (!key.ok()) return key.status();
+  return SerialDeviceIdentity{path.string(), *key};
 }
 
 }  // namespace robot::comm

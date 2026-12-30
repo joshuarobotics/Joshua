@@ -63,7 +63,7 @@ directories, for its dependencies. See the [build and smoke commands](../scripts
 [MapJointControl](control/mapping.h) combines a [validated joint group](../config/AGENTS.md#coordinated-joint-mapping)
 and a supplied URDF. Use a plain robot description without existing
 `ros2_control` blocks. Each controlled joint must be a non-mimic revolute
-joint with explicit lower and upper bounds. Other joints follow normal URDF
+joint with exactly one `<limit>` element specifying both bounds. Other joints follow normal URDF
 rules. The mapper passes controlled joint names, types and limits to the core
 validator and preserves the supplied geometry.
 
@@ -93,7 +93,9 @@ description parser before generation succeeds.
 | External Feetech | Append one `BOARD=package/Class` argument per vendor board. The class must accept `port`, `baudrate` and per-joint `servo_id` in addition to `channel`. |
 
 The external Feetech mapping supports only the connection and joint metadata
-above and the position interfaces. It rejects a nonzero `post_open_settle_ms`,
+above and the position interfaces. Use a port without leading or trailing
+spaces or control characters so the XML and ROS parsers preserve its exact
+path. It rejects a nonzero `post_open_settle_ms`,
 an explicit `io_policy`, and mapped servos with `hold_position_on_enable`
 enabled or a nonzero `move_speed`, `idle_position` or `move_time_ms`. These
 settings require an implementation that can honor them. Joshua-owned boards

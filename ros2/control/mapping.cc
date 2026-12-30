@@ -41,10 +41,11 @@ absl::StatusOr<config::PhysicalLayout> ReadJoints(const XMLElement& robot,
     if (!joint->Attribute("type", "revolute") || joint->FirstChildElement("mimic")) continue;
     const auto* limit = joint->FirstChildElement("limit");
     double lower, upper;
-    if (!limit || !limit->Attribute("lower") || !limit->Attribute("upper") ||
-        !absl::SimpleAtod(limit->Attribute("lower"), &lower) ||
+    if (!limit || limit->NextSiblingElement("limit") || !limit->Attribute("lower") ||
+        !limit->Attribute("upper") || !absl::SimpleAtod(limit->Attribute("lower"), &lower) ||
         !absl::SimpleAtod(limit->Attribute("upper"), &upper))
-      return absl::InvalidArgumentError(absl::StrCat("Missing or invalid URDF limits for ", name));
+      return absl::InvalidArgumentError(
+          absl::StrCat("Expected one URDF limit with valid lower and upper bounds for ", name));
     link->set_joint_type(config::KinematicLink::REVOLUTE);
     link->set_lower_limit(lower);
     link->set_upper_limit(upper);
@@ -56,6 +57,10 @@ absl::Status ValidateVendorParameters(const robot::board::Board& board,
                                       const robot::board::Channel& channel,
                                       const robot::action::Actuator& joint) {
   const auto& serial = board.comm().serial_config();
+  if (RE2::PartialMatch(serial.port(), "^ | $|[[:cntrl:]]"))
+    return absl::InvalidArgumentError(
+        "Vendor board " + board.name() +
+        " port requires a path without surrounding spaces or control characters");
   if (serial.post_open_settle_ms() || serial.has_io_policy())
     return absl::InvalidArgumentError("Vendor board " + board.name() +
                                       " does not support post_open_settle_ms or io_policy");

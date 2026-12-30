@@ -119,6 +119,13 @@ TEST_F(MappingTest, KeepsModelGeometryAndRejectsIncompatibleDescriptions) {
   EXPECT_FALSE(MapJointControl(cfg, model).ok());
 }
 
+TEST_F(MappingTest, RejectsConflictingLimitsForTheSameJoint) {
+  model.insert(model.find("</joint>"), "<limit lower='0' upper='0.9' effort='1' velocity='1'/>");
+  const auto mapped = MapJointControl(cfg, model);
+  ASSERT_FALSE(mapped.ok());
+  EXPECT_NE(mapped.status().message().find("elbow"), std::string::npos);
+}
+
 TEST_F(MappingTest, RequiresExplicitBoundsOnlyForMappedJoints) {
   const std::string lower = "lower=\"0\"";
   model.erase(model.find(lower), lower.size());
@@ -175,6 +182,25 @@ TEST_F(MappingTest, RejectsUnrepresentedVendorSettingsWithoutRestrictingJoshua) 
   serial.set_post_open_settle_ms(2000);
   auto joshua = MapJointControl(cfg, model);
   EXPECT_TRUE(joshua.ok()) << joshua.status();
+}
+
+TEST_F(MappingTest, VendorPortSurvivesTheHardwareParserExactly) {
+  UseTwoBuses();
+  auto* serial = cfg.mutable_robot()->mutable_boards(1)->mutable_comm()->mutable_serial_config();
+  const auto map = [&] { return MapJointControl(cfg, model, {{"vendor_bus", "vendor/Example"}}); };
+  for (const char* path :
+       {"/offline/joshua ", " /offline/joshua", "/offline/a\rb", "/offline/a\tb"}) {
+    serial->set_port(path);
+    const auto mapped = map();
+    ASSERT_FALSE(mapped.ok()) << path;
+    EXPECT_NE(mapped.status().message().find("port"), std::string::npos);
+  }
+  serial->set_port("/offline/arm & gripper");
+  const auto mapped = map();
+  ASSERT_TRUE(mapped.ok()) << mapped.status();
+  const auto systems = hardware_interface::parse_control_resources_from_urdf(mapped->urdf);
+  ASSERT_EQ(systems.size(), 2u);
+  EXPECT_EQ(systems[1].hardware_parameters.at("port"), serial->port());
 }
 
 TEST_F(MappingTest, SeparatesJoshuaAndVendorBusOwnershipWithoutOpeningPorts) {

@@ -277,6 +277,11 @@ TEST(ValidationTest, JointControlRejectsSerialAliasesAcrossOwnersAndLegacyNodes)
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   control.add_vendor_boards("other");
   EXPECT_FALSE(ValidateConfig(cfg).ok());
+  const auto vendor_port = dir / "vendor";
+  std::filesystem::create_symlink("offline", vendor_port);
+  second->mutable_comm()->mutable_serial_config()->set_port(vendor_port.string());
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  std::filesystem::remove(vendor_port);
   second->mutable_comm()->mutable_serial_config()->set_port((dir / "separate").string());
   EXPECT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
   control.mutable_joints()->RemoveLast();
@@ -413,6 +418,27 @@ TEST(ValidationTest, Sts3215IdleCalibrationUsesTheHardwareRange) {
     EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument) << idle;
     EXPECT_NE(status.message().find("idle_position"), std::string::npos);
   }
+}
+
+TEST(ValidationTest, UnusedFeetechBoardsStillRequireValidSerialSettings) {
+  auto cfg = MakeConfig();
+  cfg.mutable_robot()->clear_perceptions();
+  auto* serial = cfg.mutable_robot()->mutable_boards(0)->mutable_comm()->mutable_serial_config();
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  serial->clear_port();
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  serial->set_port("/arm\0other", 10);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  serial->set_port("/offline/arm");
+  for (auto baudrate : {0u, UINT32_MAX}) {
+    serial->set_baudrate(baudrate);
+    EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  }
+  serial->set_baudrate(1000000);
+  serial->set_exchange_timeout_ms(1);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  serial->clear_exchange_timeout_ms();
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
 }
 
 TEST(ValidationTest, FeetechChecksTheEntireBusWithoutOpeningIt) {
@@ -901,6 +927,38 @@ TEST(ValidationTest, BoardSensorsSharePortOnlyWithinOneNode) {
   robot.mutable_perceptions()->mutable_single_perceptions(1)->mutable_node()->set_id(2);
   EXPECT_EQ(ValidateConfig(config).code(), absl::StatusCode::kInvalidArgument);
 }
+TEST(ValidationTest, MissingSerialDevicesShareIdentityThroughSymlinks) {
+  const auto dir = std::filesystem::path(::testing::TempDir()) / "offline-ports";
+  std::filesystem::create_directories(dir);
+  std::filesystem::create_directory_symlink("missing", dir / "by-path");
+  std::filesystem::create_symlink("by-path/port", dir / "serial");
+  std::filesystem::create_symlink(dir / "serial", dir / "arm");
+  auto cfg = MakeConfig();
+  auto* robot = cfg.mutable_robot();
+  robot->mutable_boards(0)->mutable_comm()->mutable_serial_config()->set_port(
+      (dir / "missing/port").string());
+  auto* second = robot->add_boards();
+  *second = robot->boards(0);
+  second->set_name("other");
+  auto* sensor = robot->mutable_perceptions()->add_single_perceptions();
+  *sensor = robot->perceptions().single_perceptions(0);
+  sensor->set_sensor_name("other_joint");
+  sensor->mutable_sts3215_encoder_config()->set_board_name("other");
+  sensor->mutable_node()->set_id(2);
+  auto* serial = second->mutable_comm()->mutable_serial_config();
+  for (const auto* alias : {"arm", "serial", "by-path/port"}) {
+    serial->set_port((dir / alias).string());
+    EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument) << alias;
+  }
+  serial->set_port((dir / "by-path/another").string());
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  std::filesystem::create_symlink("cycle", dir / "cycle");
+  serial->set_port((dir / "cycle").string());
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  EXPECT_FALSE(std::filesystem::exists(dir / "missing"));
+  std::filesystem::remove_all(dir);
+}
+
 TEST(ValidationTest, SerialAliasesShareOwnershipAndTimingPolicy) {
   const int master = posix_openpt(O_RDWR | O_NOCTTY);
   ASSERT_GE(master, 0);
