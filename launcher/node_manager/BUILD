@@ -19,6 +19,7 @@ cc_library(
         "@abseil-cpp//absl/status:status",
         "@abseil-cpp//absl/status:statusor",
         "@glog",
+        "@protobuf",
     ],
 )
 
@@ -80,6 +81,7 @@ cc_test(
     data = [":node_manager_test_child"],
     deps = [
         ":node_manager",
+        "//config:config_utils",
         "//utils:joshua_runtime",
         "//utils:scope_exit",
         "@googletest//:gtest_main",

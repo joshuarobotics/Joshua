@@ -248,10 +248,12 @@ docker compose run --rm build-control-u24-x86 bash -ec '
 
 [NodeManager](../launcher/node_manager/AGENTS.md#coordinated-joint-control)
 supervises both processes. [The manager command](control/manager.sh)
-regenerates the description and controller parameters from the preset and
-model on every launch. Once mapping succeeds it signals NodeManager to
-start the remaining jobs. It sets `JOSHUA_CONTROL_CONFIG` and replaces itself
-with Jazzy's `ros2_control_node`. The upstream Controller Manager owns
+uses NodeManager's private copies of the validated preset and model to
+generate the description and controller parameters. It exports that same
+preset as `JOSHUA_CONTROL_CONFIG` for BoardSystem. The first readiness
+signal confirms mapping and releases the other jobs before the manager
+executes Jazzy's `ros2_control_node`. Hardware activation is still pending.
+The upstream Controller Manager owns
 read/update/write scheduling at the requested rate. Its steady clock runs
 independently of Joshua's RobotTime. ROS joint-state stamps stay in the ROS
 clock domain. These clocks provide no cross-domain timing guarantee.
@@ -262,8 +264,17 @@ visible before publishing the generated description. Discovery is
 asynchronous, so separate ROS domains are still necessary for separate robots.
 It activates the joint state broadcaster first and waits
 for a complete, finite position sample on `/joint_states` with the expected
-joint names and a single broadcaster. It then loads, configures and strictly
-activates the forward command controller before notifying NodeManager.
+joint names and a single broadcaster. From that point, invalid feedback
+or a reception gap longer than three configured update periods or 100 ms,
+whichever is greater, fails startup and triggers graph rollback. The floor
+allows for local service and callback scheduling at high rates. The helper
+uses monotonic receipt time so a paused or jumping ROS clock cannot extend
+this deadline. It waits for another valid sample after configuration, just
+before the strict position controller switch, and again after success.
+Only then does it send the second readiness signal to NodeManager and exit.
+This measures callback reception during startup. It cannot verify when the
+device acquired the data or monitor feedback after the helper exits.
+
 Send `std_msgs/msg/Float64MultiArray` positions in radians to
 `/position_controller/commands` in preset order. The mock order is wrist,
 then elbow. Keep one joint state broadcaster in the domain.

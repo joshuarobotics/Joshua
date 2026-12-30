@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -22,6 +23,7 @@
 #include "config/config_utils.h"
 #include "config/validation.h"
 #include "glog/logging.h"
+#include "google/protobuf/text_format.h"
 #include "launcher/node_manager/node_name.h"
 #include "utils/joshua_runtime.h"
 #include "utils/scope_exit.h"
@@ -512,12 +514,12 @@ absl::StatusOr<NodeManager::LaunchSpec> NodeManager::BuildNodeLaunchSpec(
   if (const auto binary = ResolveNativeBinaryInBazelBin(executable);
       binary && IsExecutablePathValid(*binary)) {
     spec.executable = binary->string();
-    spec.arguments = {name, std::to_string(id), config_path_};
+    spec.arguments = {name, std::to_string(id)};
     ConfigureRunfiles(spec, *binary);
   } else if (const auto wrapper = ResolveRos2WrapperPath();
              wrapper && IsExecutablePathValid(*wrapper)) {
     spec.executable = wrapper->string();
-    spec.arguments = {executable, name, std::to_string(id), config_path_};
+    spec.arguments = {executable, name, std::to_string(id)};
   } else {
     return absl::NotFoundError("Cannot resolve executable for node " + name);
   }
@@ -527,14 +529,14 @@ absl::StatusOr<NodeManager::LaunchSpec> NodeManager::BuildNodeLaunchSpec(
   return spec;
 }
 
-absl::Status NodeManager::PrepareControlJobs(const std::string& control_model,
-                                             const std::string& control_backend_dir,
-                                             LaunchSpec& manager,
-                                             std::vector<LaunchSpec>& specs) {
+absl::StatusOr<std::string> NodeManager::PrepareLaunchInputs(const std::string& control_model,
+                                                             const std::string& control_backend_dir,
+                                                             LaunchSpec& manager,
+                                                             LaunchSpec& activate) {
   if (!config_.robot().has_joint_control()) {
     if (!control_model.empty())
       return absl::InvalidArgumentError("--control_model requires robot.joint_control");
-    return absl::OkStatus();
+    return config_path_;
   }
   if (control_model.empty())
     return absl::InvalidArgumentError("robot.joint_control requires --control_model");
@@ -549,20 +551,36 @@ absl::Status NodeManager::PrepareControlJobs(const std::string& control_model,
     if (!std::filesystem::is_regular_file(path) || !IsExecutablePathValid(path))
       return absl::NotFoundError("Joint control backend unavailable: " + path.string());
   }
+  std::string contents;
+  if (!google::protobuf::TextFormat::PrintToString(config_, &contents))
+    return absl::InternalError("Cannot serialize the validated preset");
   char pattern[] = "/tmp/joshua_control_XXXXXX";
   if (!mkdtemp(pattern)) return absl::ErrnoToStatus(errno, "Create control directory");
+  joshua::ScopeExit cleanup([&] {
+    if (control_directory_ == pattern) return;
+    std::error_code ignored;
+    std::filesystem::remove_all(pattern, ignored);
+  });
+  const auto preset = std::string(pattern) + "/preset.pbtxt";
+  std::ofstream file(preset);
+  file << contents;
+  file.close();
+  if (!file) return absl::InternalError("Cannot save the validated preset");
+  const auto model_copy = std::string(pattern) + "/model.urdf";
+  std::error_code error;
+  std::filesystem::copy_file(model, model_copy, error);
+  if (error) return absl::InternalError("Cannot snapshot control model: " + error.message());
   control_directory_ = pattern;
   manager.name = "joint_control";
   manager.node_type = "manager";
   manager.executable = (backend / "manager").string();
-  manager.arguments = {config_path_, model, control_directory_};
-  auto& activate = specs.emplace_back();
+  manager.arguments = {preset, model_copy, control_directory_};
   activate.name = "joint_control_startup";
   activate.node_type = "activate";
   activate.executable = (backend / "activate").string();
   activate.arguments = {control_directory_};
   activate.allow_completion = true;
-  return absl::OkStatus();
+  return preset;
 }
 
 absl::Status NodeManager::LaunchAllNodes(const std::string& control_model,
@@ -579,7 +597,11 @@ absl::Status NodeManager::LaunchAllNodes(const std::string& control_model,
     specs.push_back(std::move(spec));
   }
   LaunchSpec manager;
-  ABSL_RETURN_IF_ERROR(PrepareControlJobs(control_model, control_backend_dir, manager, specs));
+  LaunchSpec activate;
+  ABSL_ASSIGN_OR_RETURN(auto preset,
+                        PrepareLaunchInputs(control_model, control_backend_dir, manager, activate));
+  for (auto& spec : specs) spec.arguments.push_back(preset);
+  if (config_.robot().has_joint_control()) specs.push_back(std::move(activate));
   if (specs.empty()) return absl::InvalidArgumentError("No nodes configured");
   graph_started_ = true;
   const auto deadline = SteadyClock::now() + kStartupTimeout;
