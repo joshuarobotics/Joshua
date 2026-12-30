@@ -1,3 +1,4 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_pkg//pkg:deb.bzl", "pkg_deb")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_python//python:defs.bzl", "py_test")
@@ -46,4 +47,50 @@ py_test(
     srcs = ["package_metadata_test.py"],
     args = ["$(rootpath :ros2_control_pkg)"],
     data = [":ros2_control_pkg"],
+)
+
+cc_library(
+    name = "mapping",
+    srcs = ["mapping.cc"],
+    hdrs = ["mapping.h"],
+    linkopts = ["-ltinyxml2"],
+    deps = [
+        "//config:validation",
+        "//config/proto:config_cc_proto",
+        "//robot/action/motors/drivers:sts3215_units",
+        "//robot/board/factory:board_resolver",
+        "//utils:status_macros",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@re2",
+        "@ros2_deps//:hardware_interface",
+    ],
+)
+
+cc_binary(
+    name = "map_joint_control",
+    srcs = ["map_main.cc"],
+    deps = [
+        ":mapping",
+        "//config:config_utils",
+        "//utils:status_macros",
+        "@abseil-cpp//absl/status",
+    ],
+)
+
+cc_test(
+    name = "mapping_test",
+    srcs = ["mapping_test.cc"],
+    data = [
+        "testdata/arm.pbtxt",
+        "testdata/arm.urdf",
+    ],
+    deps = [
+        ":mapping",
+        "//config:config_utils",
+        "@googletest//:gtest_main",
+        "@ros2_deps//:hardware_interface",
+        "@ros2_deps//:rclcpp",
+    ],
 )

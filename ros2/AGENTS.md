@@ -58,6 +58,51 @@ The declared library resolves to `lib/libmock_components.so`. Keep the sourced
 `LD_LIBRARY_PATH`, including `/opt/ros/jazzy/lib` and the vendor library
 directories, for its dependencies. See the [build and smoke commands](../scripts/AGENTS.md#jazzy-control-package).
 
+## Offline Jazzy joint mapping
+
+[MapJointControl](control/mapping.h) combines a [validated joint group](../config/AGENTS.md#coordinated-joint-mapping)
+and a supplied URDF. Use a plain robot description without existing
+`ros2_control` blocks. Each controlled joint must be a non-mimic revolute
+joint with explicit lower and upper bounds. The mapper passes its name, type
+and limits to the core validator and preserves the supplied geometry.
+
+Generate both artifacts from the [mock preset](control/testdata/arm.pbtxt)
+and [model](control/testdata/arm.urdf) from the repository root.
+
+```bash
+docker compose build build-control-u24-x86
+docker compose run --rm build-control-u24-x86 bazel run \
+  --config=u24 --config=x86-base \
+  --@rules_python//python/config_settings:python_version=3.12 \
+  //ros2/control:map_joint_control -- \
+  /workspace/ros2/control/testdata/arm.pbtxt \
+  /workspace/ros2/control/testdata/arm.urdf /workspace/dist/ctrl02
+```
+
+`robot.urdf` adds one system per referenced board. Each joint carries its
+channel and exports a position command with minimum and maximum in radians
+and a position state in radians. The output passes the Jazzy hardware
+description parser before generation succeeds.
+
+| Bus owner | Hardware declaration |
+|---|---|
+| Mock | `mock_components/GenericSystem` with no device endpoint |
+| Joshua Feetech | `joshua_control/BoardSystem` with `board_name` referencing the preset |
+| External Feetech | Append one `BOARD=package/Class` argument per vendor board. The class must accept `port`, `baudrate` and per-joint `servo_id` in addition to `channel`. |
+
+`controllers.yaml` sets the Controller Manager rate in Hz and declares the
+[joint state broadcaster](https://control.ros.org/jazzy/doc/ros2_controllers/joint_state_broadcaster/doc/userdoc.html)
+and [forward command controller](https://control.ros.org/jazzy/doc/ros2_controllers/forward_command_controller/doc/userdoc.html)
+for position. The command array follows preset order, including across
+boards. Regenerate both files after editing the preset or model.
+
+This command performs offline configuration only. It does not install or
+load hardware or controller plugins, probe devices or launch the manager.
+The Joshua board class is a declaration for the adapter. A vendor class is
+an explicit backend dependency whose availability and compatibility require
+separate verification. Run `./scripts/ros2_control_package_test.sh` to check
+the mapping with the Jazzy URDF and ROS parameter parsers.
+
 ## Component source layout and shared utilities
 
 - Keep each managed component node's complete class and implementation in one

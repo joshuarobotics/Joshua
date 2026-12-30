@@ -1,0 +1,30 @@
+general { operation_mode: MODE_TEST name: "mock_arm" }
+robot {
+  boards {
+    name: "arm_bus"
+    board_type: MOCK
+    channels { index: 1 drive: SERVO_BUS_UART }
+    channels { index: 2 drive: SERVO_BUS_UART }
+  }
+  joint_control {
+    update_rate_hz: 100
+    joints {
+      actuator_name: "wrist"
+      motor_type: MOTOR_STS3215
+      board_name: "arm_bus"
+      channel: 2
+      operational_lower_limit: 0
+      operational_upper_limit: 2048
+      sts3215_config { move_speed: 100 }
+    }
+    joints {
+      actuator_name: "elbow"
+      motor_type: MOTOR_STS3215
+      board_name: "arm_bus"
+      channel: 1
+      operational_lower_limit: 512
+      operational_upper_limit: 1024
+      sts3215_config { move_speed: 100 }
+    }
+  }
+}

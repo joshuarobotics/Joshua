@@ -1,0 +1,17 @@
+<robot name="mock_arm">
+  <link name="base"/>
+  <link name="forearm"/>
+  <link name="hand"/>
+  <joint name="elbow" type="revolute">
+    <parent link="base"/>
+    <child link="forearm"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0" upper="1.6" effort="1" velocity="1"/>
+  </joint>
+  <joint name="wrist" type="revolute">
+    <parent link="forearm"/>
+    <child link="hand"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="0" upper="3.2" effort="1" velocity="1"/>
+  </joint>
+</robot>
