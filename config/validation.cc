@@ -486,8 +486,11 @@ absl::Status ValidateSerialConnections(const std::vector<Connection>& connection
   return absl::OkStatus();
 }
 
-absl::Status ValidateBusOwnership(const std::vector<Connection>& connections) {
+absl::Status ValidateBusOwnership(const std::vector<Connection>& connections,
+                                  const Robot& robot,
+                                  const ResolvedJointMapping& mapping) {
   std::map<std::string, const Connection*> owners;
+  bool has_control_port = false;
   for (const auto& connection : connections) {
     // Both serial buses and EtherCAT NICs must have one node-process owner.
     const bool serial = connection.comm.comm_type() == robot::comm::SERIAL;
@@ -502,6 +505,7 @@ absl::Status ValidateBusOwnership(const std::vector<Connection>& connections) {
           const auto device,
           robot::comm::ResolveSerialDeviceIdentity(connection.comm.serial_config().port()));
       identity = device.key;
+      if (!connection.node_id) has_control_port = true;
     }
     const auto [it, inserted] = owners.emplace(identity, &connection);
     if (inserted) continue;
@@ -517,6 +521,26 @@ absl::Status ValidateBusOwnership(const std::vector<Connection>& connections) {
                        " and ",
                        *connection.node_id,
                        "); board consumers must run in the same process."));
+    }
+  }
+  if (!has_control_port) return absl::OkStatus();
+  const auto check_port = [&](const std::string& port, const std::string& owner) -> absl::Status {
+    ABSL_ASSIGN_OR_RETURN(const auto device, robot::comm::ResolveSerialDeviceIdentity(port));
+    const auto found = owners.find(device.key);
+    if (found != owners.end() && !found->second->node_id)
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Serial port '", port, "' has competing owners: ", found->second->owner, " and ", owner));
+    return absl::OkStatus();
+  };
+  for (const auto& board : robot.boards()) {
+    if (!mapping.boards.count(board.name()) && board.comm().comm_type() == robot::comm::SERIAL &&
+        !board.comm().serial_config().port().empty())
+      ABSL_RETURN_IF_ERROR(check_port(board.comm().serial_config().port(), board.name()));
+    if (board.board_type() != robot::board::HOST_GPIO) continue;
+    for (const auto& peripheral : board.peripherals()) {
+      if (peripheral.has_uart())
+        ABSL_RETURN_IF_ERROR(check_port(peripheral.uart().settings().port(),
+                                        board.name() + "/" + peripheral.name()));
     }
   }
   return absl::OkStatus();
@@ -869,7 +893,7 @@ absl::StatusOr<ResolvedJointMapping> ValidateAndResolveConfig(const Config& conf
     ABSL_ASSIGN_OR_RETURN(mapping, ResolveJointControl(robot, devices, connections));
   }
   ABSL_RETURN_IF_ERROR(ValidateSerialConnections(connections));
-  ABSL_RETURN_IF_ERROR(ValidateBusOwnership(connections));
+  ABSL_RETURN_IF_ERROR(ValidateBusOwnership(connections, robot, mapping));
   return mapping;
 }
 

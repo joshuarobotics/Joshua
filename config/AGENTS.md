@@ -105,7 +105,9 @@ empty config.
 and offline `list_devices`/`describe_device` CLI operations inside Docker.
 Its metadata shares implementing factory tables and never invokes their
 creators. Device reports show declared configuration with compatibility and
-hardware readiness unverified. For hardware models and historical test runs,
+hardware readiness unverified. Coordinated joints use the same
+`actuator:<name>` IDs and `configured.actuator` field as legacy actions.
+They have no legacy node assignment. For hardware models and historical test runs,
 read `docs/hardware_catalog/*.json` or run `//tools:hardware_catalog_cli`
 (see [hardware catalog guidance](../docs/hardware_catalog/AGENTS.md)). For
 step-by-step hardware configuration and integration workflows, follow
@@ -502,8 +504,10 @@ group of position actuators for offline mapping. Omitting it leaves existing
 presets and node assignments unchanged. Each entry reuses the actuator
 schema. Each coordinated `actuator_name` must be unique across the group
 and absent from `actions.single_actions`, even on a different board.
-A legacy node or another board cannot share the
-mapped bus, even through a serial alias. Several joints can share one board.
+Several joints can share one board. Each mapped physical bus excludes
+legacy nodes, other declared boards and host GPIO UART peripherals, including
+serial aliases. The check includes boards without node assignments because
+the board factory can open them directly.
 
 - `update_rate_hz` requests 1–1000 whole updates per second for the group.
   It does not establish a rate achievable on the physical bus.
@@ -512,7 +516,9 @@ mapped bus, even through a serial alias. Several joints can share one board.
   dots or hyphens. Each joint selects one unique `board_name` and `channel`.
 - Use `MOTOR_STS3215`, `sts3215_config` and a `SERVO_BUS_UART` channel on
   a `FEETECH_BUS` or a transport-free `MOCK` board. The Feetech channel owns
-  the servo ID. Leave legacy comm, actuator type and node source policy unset.
+  the servo ID. Mock channels can omit drive settings. If present, the mapped
+  channel settings must match the servo bus. Leave legacy comm, actuator
+  type and node source policy unset.
   Both command and feedback expose absolute revolute position in radians.
   Native move speed is a device setting, never a velocity command interface.
 - Supply strictly increasing operational limits in whole ticks from 0 to

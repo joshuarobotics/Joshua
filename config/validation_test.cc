@@ -306,6 +306,72 @@ TEST(ValidationTest, JointControlRejectsDuplicateMockChannelIndices) {
   EXPECT_TRUE(ValidateConfig(cfg).ok());
 }
 
+TEST(ValidationTest, MockServoChannelsAllowOmittedSettingsButRejectUnrelatedWiring) {
+  auto cfg = ControlledArm();
+  auto* board = cfg.mutable_robot()->mutable_boards(0);
+  board->set_board_type(robot::board::MOCK);
+  board->clear_comm();
+  auto* channel = board->mutable_channels(0);
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  channel->clear_servo_bus();
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  channel->mutable_step_dir();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  channel->mutable_pwm();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  channel->mutable_host_gpio();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, CoordinatedBusExcludesDeclaredBoardPortsAndHostUarts) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto* host = robot.add_boards();
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        name: "host"
+        board_type: HOST_GPIO
+        host_gpio_config { profile_id: "raspberrypi/pi5" profile_version: 1 }
+        peripherals {
+          name: "uart"
+          purpose: "gps"
+          uart {
+            tx { header_pin: 8 }
+            rx { header_pin: 10 }
+            controller: "serial@30000"
+            settings { port: "/offline/gps" baudrate: 115200 }
+          }
+        }
+      )pb",
+      host));
+  auto* uart = host->mutable_peripherals(0)->mutable_uart()->mutable_settings();
+  const auto port = std::filesystem::path(::testing::TempDir()) / "missing-uart";
+  const auto alias = port.parent_path() / "uart-link";
+  std::filesystem::create_symlink(port.filename(), alias);
+  robot.mutable_boards(0)->mutable_comm()->mutable_serial_config()->set_port(port.string());
+  ASSERT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
+  uart->set_port(port.string());
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  robot.mutable_joint_control()->add_vendor_boards("bus");
+  uart->set_port(alias.string());
+  const auto conflict = ValidateConfig(cfg);
+  EXPECT_EQ(conflict.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_NE(conflict.message().find("uart"), std::string::npos);
+  EXPECT_EQ(ValidateAndResolveJointMapping(cfg, PhysicalLayout{}).status(), conflict);
+  uart->set_port("/offline/gps");
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  auto* other = robot.add_boards();
+  *other = robot.boards(0);
+  other->set_name("spare");
+  other->mutable_comm()->mutable_serial_config()->set_port(alias.string());
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  uart->set_port(port.string());
+  robot.clear_joint_control();
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+  EXPECT_FALSE(std::filesystem::exists(port));
+  std::filesystem::remove(alias);
+}
+
 TEST(ValidationTest, CoordinatedJointNameCannotAlsoIdentifyALegacyActuatorOnAnotherBus) {
   auto cfg = ControlledArm();
   auto& robot = *cfg.mutable_robot();
