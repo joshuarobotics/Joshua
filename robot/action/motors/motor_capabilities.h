@@ -21,6 +21,7 @@ struct JointCapabilities {
   JointInterface command;
   JointInterface state;
   JointPositionLimits position_limits;
+  bool can_enable_at_present_position = false;
 };
 
 absl::StatusOr<JointCapabilities> ResolveMotorCapabilities(const Actuator& joint,

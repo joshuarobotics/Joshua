@@ -8,6 +8,7 @@
 #include "absl/status/statusor.h"
 #include "config/proto/robot.pb.h"
 #include "robot/action/interfaces/action_interface.h"
+#include "robot/action/interfaces/actuator_interface.h"
 #include "robot/action/motors/drivers/stepper_driver.h"
 #include "robot/action/motors/drivers/sts3215_driver.h"
 #include "robot/board/factory/board_factory.h"
@@ -19,8 +20,8 @@ namespace robot::action {
 struct MotorImplementation {
   MotorType type;
   const char* support_scope;
-  std::unique_ptr<ActionInterface> (*create)(std::shared_ptr<robot::board::BoardChannel>,
-                                             const Actuator&);
+  std::unique_ptr<ActuatorInterface> (*create)(std::shared_ptr<robot::board::BoardChannel>,
+                                               const Actuator&);
 };
 class ActionFactory {
  public:
@@ -28,12 +29,12 @@ class ActionFactory {
     static const std::vector<MotorImplementation> entries = {
         {MOTOR_STS3215,
          "installed",
-         [](auto channel, const Actuator& config) -> std::unique_ptr<ActionInterface> {
+         [](auto channel, const Actuator& config) -> std::unique_ptr<ActuatorInterface> {
            return std::make_unique<Sts3215Driver>(channel, config);
          }},
         {MOTOR_STEPPER_NEMA17,
          "installed",
-         [](auto channel, const Actuator& config) -> std::unique_ptr<ActionInterface> {
+         [](auto channel, const Actuator& config) -> std::unique_ptr<ActuatorInterface> {
            return std::make_unique<StepperDriver>(channel, config);
          }}};
     return entries;
@@ -54,6 +55,19 @@ class ActionFactory {
       default:
         return absl::Status(absl::StatusCode::kInvalidArgument, "Invalid action type.");
     }
+  }
+
+  static absl::StatusOr<std::unique_ptr<ActuatorInterface>> CreateMotor(
+      const Actuator& actuator, robot::board::BoardInterface& board) {
+    ABSL_ASSIGN_OR_RETURN(auto channel, board.OpenChannel(actuator.channel()));
+    for (const auto& implementation : Implementations()) {
+      if (implementation.type != actuator.motor_type()) continue;
+      auto driver = implementation.create(channel, actuator);
+      ABSL_RETURN_IF_ERROR(driver->Init());
+      return driver;
+    }
+    return absl::UnimplementedError("Motor type " + MotorType_Name(actuator.motor_type()) +
+                                    " has no board-layer driver yet (robot/board/AGENTS.md).");
   }
 
   ~ActionFactory() = default;
@@ -101,16 +115,7 @@ class ActionFactory {
       return absl::InvalidArgumentError("FRAME_STREAM steppers require explicit enable policy");
 
     ABSL_ASSIGN_OR_RETURN(auto board, robot::board::BoardFactory::GetOrCreate(*resolved.board));
-    ABSL_ASSIGN_OR_RETURN(auto channel, board->OpenChannel(actuator.channel()));
-
-    for (const auto& implementation : Implementations()) {
-      if (implementation.type != actuator.motor_type()) continue;
-      auto driver = implementation.create(channel, actuator);
-      ABSL_RETURN_IF_ERROR(driver->Init());
-      return driver;
-    }
-    return absl::UnimplementedError("Motor type " + MotorType_Name(actuator.motor_type()) +
-                                    " has no board-layer driver yet (robot/board/AGENTS.md).");
+    return CreateMotor(actuator, *board);
   }
 
   ActionFactory() = default;

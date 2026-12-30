@@ -64,6 +64,10 @@ TEST_F(MotorCapabilitiesTest, CompatibleDriveAloneDoesNotEnableCoordinatedContro
 
 TEST_F(MotorCapabilitiesTest, HoldRequiresMatchingFeetechServoAndPositiveBoundedSpeed) {
   auto* sts = joint.mutable_sts3215_config();
+  sts->set_move_speed(0);
+  EXPECT_FALSE(Resolve()->can_enable_at_present_position);
+  sts->set_move_speed(100);
+  EXPECT_TRUE(Resolve()->can_enable_at_present_position);
   sts->set_hold_position_on_enable(true);
   sts->set_servo_id(7);
   for (auto speed : {0, 1, 32767, 32768}) {

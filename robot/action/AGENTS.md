@@ -17,6 +17,14 @@ explicit field presence, normalized/native/SI position meaning, invalid-command
 rejection before writes, and runtime errors. Shared field validation must not
 claim support for a driver-specific command combination.
 
+For an already validated binding on an open board, `ActionFactory::CreateMotor`
+opens the channel and initializes the registered actuator. The caller owns
+the board lifetime. Coordinated callers use `CheckJointCommand` to preflight
+every target before sending any, `ReadPositionRadians` for SI feedback and
+`EnableAtPresentPosition` for measured activation. Unsupported drivers
+return an error. The STS3215 driver shares these checks with `SetAction`
+and keeps the ordinary `SetTorque` policy below.
+
 [ControlGate](interfaces/control_gate.h) owns ordinary disable and latched
 stop. Normal disable releases the actuator and preserves an existing
 interlock. Only explicit recovery can acknowledge a completed stop. See the

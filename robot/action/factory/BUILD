@@ -7,6 +7,7 @@ cc_library(
     deps = [
         "//config/proto:robot_cc_proto",
         "//robot/action/interfaces:action_interface",
+        "//robot/action/interfaces:actuator_interface",
         "//robot/action/motors/drivers:stepper_driver",
         "//robot/action/motors/drivers:sts3215_driver",
         "//robot/board/factory:board_factory",
@@ -24,6 +25,9 @@ cc_test(
     deps = [
         ":action_factory",
         "//config/proto:robot_cc_proto",
+        "//robot/action/motors:position_units",
+        "//robot/board/feetech_bus:feetech_test_utils",
+        "//robot/comm/factory:comm_factory",
         "@abseil-cpp//absl/status:status",
         "@googletest//:gtest_main",
     ],

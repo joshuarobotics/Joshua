@@ -34,9 +34,10 @@ class RecordingChannel : public robot::board::BoardChannel {
     return set_target_status_;
   }
   absl::StatusOr<robot::board::ChannelFeedback> ReadFeedback() override {
-    return robot::board::ChannelFeedback{};
+    return feedback;
   }
 
+  robot::board::ChannelFeedback feedback;
   int enable_calls_ = 0;
   uint32_t hold_speed_ = 0;
   int disable_calls_ = 0;
@@ -65,6 +66,24 @@ robot::action::Actuator MakeServoActuator() {
   // to exercise SetIdlePosition's bypass of the operational-limit check.
   sts_config->set_idle_position(950.0f);
   return actuator;
+}
+
+TEST(Sts3215DriverTest, MeasuredEnableAndFeedbackUseTheSamePositionScale) {
+  auto channel = std::make_shared<RecordingChannel>();
+  Sts3215Driver driver(channel, MakeServoActuator());
+  ASSERT_TRUE(driver.Init().ok());
+  ASSERT_TRUE(driver.EnableAtPresentPosition().ok());
+  EXPECT_EQ(channel->hold_speed_, 3000);
+  EXPECT_EQ(channel->enable_calls_, 0);
+  channel->feedback.position = 2048;
+  EXPECT_DOUBLE_EQ(driver.ReadPositionRadians().value(), 3.141592653589793);
+  channel->feedback.fault_flags = 1;
+  EXPECT_FALSE(driver.ReadPositionRadians().ok());
+  channel->feedback.fault_flags = 0;
+  channel->feedback.position = 4096;
+  EXPECT_FALSE(driver.ReadPositionRadians().ok());
+  channel->feedback.position = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_FALSE(driver.ReadPositionRadians().ok());
 }
 
 TEST(Sts3215DriverTest, InitRejectsNullChannel) {

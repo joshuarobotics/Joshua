@@ -26,6 +26,12 @@ ActionFactory and PerceptionFactory resolve named boards/channels through the
 shared BoardFactory; ValidateMotorChannel rejects incompatible motor/drive pairs.
 One board instance and communication lease serve compatible local consumers.
 
+For a lifecycle that owns the entire board, `BoardFactory::OpenExclusive`
+reserves its name and serial device identity against other factory users.
+Release all drivers and channels before `ReleaseExclusive` tears down that
+session. The reservation is local to the factory cache. Validate external
+bus ownership in the preset before opening any board.
+
 BoardInterface owns initialization, channel lookup, and teardown. BoardChannel
 owns enable/disable, native-unit target operations, and feedback. Motor drivers
 own conversion into those native units. Binary torque-enable registers use

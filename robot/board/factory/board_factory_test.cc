@@ -25,6 +25,25 @@ class BoardFactoryTest : public ::testing::Test {
   }
 };
 
+TEST_F(BoardFactoryTest, ExclusiveSessionCannotBeSharedOrReleaseAnotherBoard) {
+  const auto config = MakeMockBoard("arm", 2);
+  const auto other = MakeMockBoard("other", 1);
+  auto shared = BoardFactory::GetOrCreate(other);
+  ASSERT_TRUE(shared.ok());
+  EXPECT_FALSE(BoardFactory::OpenExclusive(other).ok());
+  EXPECT_FALSE(BoardFactory::ReleaseExclusive(*shared).ok());
+  auto arm = BoardFactory::OpenExclusive(config);
+  ASSERT_TRUE(arm.ok());
+  EXPECT_FALSE(BoardFactory::OpenExclusive(config).ok());
+  EXPECT_FALSE(BoardFactory::GetOrCreate(config).ok());
+  EXPECT_TRUE((*arm)->OpenChannel(1).ok());
+  ASSERT_TRUE(BoardFactory::ReleaseExclusive(*arm).ok());
+  EXPECT_FALSE((*arm)->OpenChannel(1).ok());
+  EXPECT_TRUE((*shared)->OpenChannel(0).ok());
+  EXPECT_TRUE(BoardFactory::GetOrCreate(config).ok());
+  EXPECT_FALSE(BoardFactory::ReleaseExclusive(*arm).ok());
+}
+
 TEST_F(BoardFactoryTest, SameNameSharesOneInstance) {
   auto board_a = BoardFactory::GetOrCreate(MakeMockBoard("bridge_1", 2));
   auto board_b = BoardFactory::GetOrCreate(MakeMockBoard("bridge_1", 2));

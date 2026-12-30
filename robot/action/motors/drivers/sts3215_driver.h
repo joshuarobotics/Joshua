@@ -32,6 +32,9 @@ class Sts3215Driver : public robot::action::ActuatorInterface {
   absl::Status SetSpeed(float value) override;
   absl::Status SetPosition(float angle) override;
   absl::Status SetTorque(float torque) override;
+  absl::Status CheckJointCommand(const JointCommand& command) const override;
+  absl::StatusOr<double> ReadPositionRadians() override;
+  absl::Status EnableAtPresentPosition() override;
   absl::Status SetMiddlePosition() override;
   absl::Status SetIdlePosition() override;
 

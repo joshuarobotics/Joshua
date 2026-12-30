@@ -60,7 +60,8 @@ absl::StatusOr<JointCapabilities> ResolveSts3215Capabilities(const Actuator& joi
   return JointCapabilities{::config::KinematicLink::REVOLUTE,
                            JointInterface::kPositionRadians,
                            JointInterface::kPositionRadians,
-                           {kSts3215Ticks.ToRadians(lower), kSts3215Ticks.ToRadians(upper)}};
+                           {kSts3215Ticks.ToRadians(lower), kSts3215Ticks.ToRadians(upper)},
+                           board_type == board::FEETECH_BUS && sts.move_speed() > 0};
 }
 
 absl::Status ValidateSts3215Action(const SingleAction& action,

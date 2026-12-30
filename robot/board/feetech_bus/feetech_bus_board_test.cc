@@ -6,6 +6,7 @@
 #include "absl/status/status.h"
 #include "gtest/gtest.h"
 #include "robot/board/feetech_bus/feetech_protocol.h"
+#include "robot/board/feetech_bus/feetech_test_utils.h"
 #include "robot/board/proto/board.pb.h"
 #include "robot/comm/factory/comm_factory.h"
 #include "robot/comm/proto/comm.pb.h"
@@ -15,26 +16,6 @@ namespace robot::board {
 namespace {
 
 using robot::comm::FakeCallerSizedMessageTransport;
-
-// Builds a well-formed Feetech status/response packet with the given
-// parameter bytes and error byte, matching the checksum arithmetic in
-// feetech_protocol.cc. Test-only: production code never builds responses,
-// only requests.
-std::vector<uint8_t> MakeStatusResponse(uint8_t servo_id,
-                                        uint8_t error,
-                                        const std::vector<uint8_t>& params) {
-  const uint8_t length = static_cast<uint8_t>(params.size() + 2);
-  std::vector<uint8_t> frame_from_id = {servo_id, length, error};
-  frame_from_id.insert(frame_from_id.end(), params.begin(), params.end());
-  uint32_t sum = 0;
-  for (uint8_t byte : frame_from_id) sum += byte;
-  const uint8_t checksum = static_cast<uint8_t>(~sum & 0xFF);
-
-  std::vector<uint8_t> response = {0xFF, 0xFF};
-  response.insert(response.end(), frame_from_id.begin(), frame_from_id.end());
-  response.push_back(checksum);
-  return response;
-}
 
 robot::board::Board MakeArmBusBoard() {
   robot::board::Board board;
