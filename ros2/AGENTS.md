@@ -144,8 +144,11 @@ and publishes a complete board sample in radians. The mock initializes from
 the generated state values. Hardware activation permits feedback. Only a
 command mode switch covering all position interfaces on the active board
 arms the group. The standard Controller Manager performs this switch.
-Direct Resource Manager clients must prepare and perform the switch as
-well as claiming the handles. A physical STS3215 uses measured hold with
+Direct Resource Manager clients must claim the handles and prepare each
+start before performing it. Both calls must specify the same set of local
+starts within one activation. Two starts for the same interface are rejected
+before arming, including in a best-effort switch. A restart can stop and
+start the same interface once. A physical STS3215 uses measured hold with
 `move_speed` in 1–32767 regardless of the legacy torque-enable option.
 
 A switch on any of the board's joints clears the entire pending batch.
@@ -178,12 +181,17 @@ The generated position controller spans all coordinated boards in the
 process's single `JOSHUA_CONTROL_CONFIG`. Jazzy can withdraw a failed
 board's interfaces before the controller releases its other claims,
 skipping the remaining stop callbacks. Multi-board adapters therefore
-share one fault flag for that configuration. Deactivating or releasing a
-board with outstanding claims or a prepared start also sets the flag.
-Stop the controller before taking a board offline for normal maintenance.
-An inactive board rejects start requests during preparation. A peer
-checks the flag on the next read, write or mode switch, clears commands,
-attempts disable and returns an error to Resource Manager.
+share a fault flag and a generation number for pending switches.
+Jazzy may abandon preparation without a cancellation callback. Taking
+an unclaimed board offline invalidates its pending start across peers.
+Idle peers stay available. Attempting to perform a stale start fails
+and sets the fault flag.
+If a peer has already begun that switch or the departing board still
+has claims, withdrawal sets the fault flag immediately. Stop the
+controller before planned maintenance. An inactive board rejects starts
+during preparation. A peer checks the flag on the next read, write or
+mode switch, clears commands, attempts disable and returns an error to
+Resource Manager.
 
 Each position group validates only its own board's batch. The first board
 can send a valid target before a second board rejects an invalid target

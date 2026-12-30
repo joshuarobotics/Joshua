@@ -83,18 +83,18 @@ absl::Status PositionGroup::Arm() {
 absl::Status PositionGroup::Read() {
   if (state_ != State::kActive && state_ != State::kInactive)
     return absl::FailedPreconditionError("Group cannot read");
-  const auto start = now_();
+  const auto deadline = now_() + period_;
   for (auto& joint : joints_) {
     const auto value = joint.motor->ReadPositionRadians();
     if (!value.ok() || !std::isfinite(*value)) {
       const auto status = value.ok() ? absl::DataLossError("Non-finite feedback") : value.status();
       return Fault(JointError(joint.binding.actuator, status), config_.board_type() != board::MOCK);
     }
+    if (now_() >= deadline)
+      return Fault(absl::DeadlineExceededError("Feedback read exceeded one period"));
     joint.sample = *value;
   }
-  deadline_ = start + period_;
-  if (now_() >= *deadline_)
-    return Fault(absl::DeadlineExceededError("Feedback read exceeded one period"));
+  deadline_ = deadline;
   for (std::size_t i = 0; i < joints_.size(); ++i) positions_rad_[i] = joints_[i].sample;
   return absl::OkStatus();
 }

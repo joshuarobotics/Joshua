@@ -86,7 +86,8 @@ A mock starts at the model's configured initial positions.
 Read all positions in radians before publishing any. Each sample admits at
 most one batch. Check every target with its driver before sending the first.
 The deadline runs from read entry to the end of the batch, for one update
-period. Check before each target and after the final write. Use
+period. Check after each feedback read, before each target and after the
+final write. On expiry skip the remaining exchanges and attempt disable. Use
 `std::chrono::steady_clock` because a paused or jumping RobotTime or ROS
 clock must never extend this local deadline. This measures host elapsed time,
 not the device's sample timestamp. A blocked call can overrun. No independent

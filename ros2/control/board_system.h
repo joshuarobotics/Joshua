@@ -1,7 +1,7 @@
 #pragma once
 
-#include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -38,11 +38,14 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   hardware_interface::return_type write(const rclcpp::Time&, const rclcpp::Duration&) override;
 
  private:
+  struct ControlSession;
+
   struct Joint {
     std::string key;
     hardware_interface::StateInterface::SharedPtr state;
     hardware_interface::CommandInterface::SharedPtr command;
     bool claimed = false;
+    bool starting = false;
     bool stopping = false;
   };
 
@@ -57,13 +60,13 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   hardware_interface::CallbackReturn Release();
 
   std::mutex session_mutex_;
-  std::shared_ptr<std::atomic_bool> control_fault_;
+  std::shared_ptr<ControlSession> session_;
+  std::optional<std::size_t> prepared_start_;
   config::Config config_;
   std::unique_ptr<robot::action::PositionGroup> group_;
   std::vector<Joint> joints_;
   std::vector<double> targets_;
   bool active_ = false;
-  bool start_prepared_ = false;
   bool profile_mock_ = false;
   std::chrono::steady_clock::time_point read_start_;
   std::optional<double> pending_interval_us_;

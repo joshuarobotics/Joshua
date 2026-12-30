@@ -249,6 +249,15 @@ class ControlLaunchTest(unittest.TestCase):
             ).ok,
             self.log.read_text(),
         )
+        overlap = self.call(
+            SwitchController,
+            "switch_controller",
+            deactivate_controllers=["extra"],
+            activate_controllers=["extra", "position_controller"],
+            strictness=SwitchController.Request.BEST_EFFORT,
+        )
+        self.assertFalse(overlap.ok)
+        self.assertIn("prepare command mode switch", overlap.message)
         self.assertEqual(self.hardware_states(), {"joshua_board_1": "active"})
         self.assertEqual(
             self.claims(), {"wrist/position": True, "elbow/position": False}

@@ -1,6 +1,7 @@
 #include "ros2/control/board_system.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -29,19 +30,51 @@ using State = PositionGroup::State;
 using Clock = std::chrono::steady_clock;
 using Microseconds = std::chrono::duration<double, std::micro>;
 
-std::shared_ptr<std::atomic_bool> JoinControlSession() {
-  static std::weak_ptr<std::atomic_bool> current;
-  static std::mutex mutex;
-  std::lock_guard lock(mutex);
-  auto fault = current.lock();
-  if (!fault || fault->load()) {
-    fault = std::make_shared<std::atomic_bool>(false);
-    current = fault;
-  }
-  return fault;
-}
-
 }  // namespace
+
+struct BoardSystem::ControlSession {
+  static std::shared_ptr<ControlSession> Join() {
+    static std::weak_ptr<ControlSession> current;
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    auto session = current.lock();
+    if (!session || session->fault) {
+      session = std::make_shared<ControlSession>();
+      current = session;
+    }
+    return session;
+  }
+
+  std::size_t PrepareSwitch() {
+    std::lock_guard lock(mutex);
+    if (performing) {
+      ++generation;
+      performing = false;
+    }
+    return generation;
+  }
+
+  bool BeginStart(std::size_t prepared) {
+    std::lock_guard lock(mutex);
+    if (prepared != generation || fault) return false;
+    performing = true;
+    return true;
+  }
+
+  void CancelStart(std::size_t prepared) {
+    std::lock_guard lock(mutex);
+    if (prepared != generation) return;
+    if (performing) fault = true;
+    ++generation;
+  }
+
+  std::atomic_bool fault{false};
+
+ private:
+  std::mutex mutex;
+  std::size_t generation = 0;
+  bool performing = false;
+};
 
 BoardSystem::~BoardSystem() {
   Release();
@@ -130,7 +163,7 @@ std::vector<CommandInterface::SharedPtr> BoardSystem::on_export_command_interfac
 
 bool BoardSystem::Check(const absl::Status& status) {
   if (status.ok()) return true;
-  if (control_fault_) control_fault_->store(true);
+  if (session_) session_->fault = true;
   ClearCommands();
   RCLCPP_ERROR(get_logger(),
                "%s (%s): %s",
@@ -142,7 +175,7 @@ bool BoardSystem::Check(const absl::Status& status) {
 
 bool BoardSystem::CheckSession() {
   if (!group_) return false;
-  if (!control_fault_ || !control_fault_->load()) return true;
+  if (!session_ || !session_->fault) return true;
   if (active_) {
     ResetClaims();
     if (group_->state() == State::kActive) {
@@ -166,7 +199,7 @@ CallbackReturn BoardSystem::on_configure(const rclcpp_lifecycle::State&) {
   if (!Check(config::ValidateConfig(config_)) || !Check(group_->Open()))
     return group_->state() == State::kClosed ? CallbackReturn::FAILURE : CallbackReturn::ERROR;
   if (static_cast<std::size_t>(config_.robot().joint_control().joints_size()) > joints_.size())
-    control_fault_ = JoinControlSession();
+    session_ = ControlSession::Join();
   PublishPositions();
   ClearCommands();
   return CallbackReturn::SUCCESS;
@@ -187,15 +220,15 @@ void BoardSystem::ClearCommands() {
 }
 
 void BoardSystem::ResetClaims() {
-  bool interrupted = start_prepared_;
+  if (session_ && prepared_start_) session_->CancelStart(*prepared_start_);
+  prepared_start_.reset();
   for (auto& joint : joints_) {
-    interrupted |= joint.claimed;
+    if (session_ && joint.claimed) session_->fault = true;
     joint.claimed = false;
+    joint.starting = false;
     joint.stopping = false;
   }
-  if (interrupted && control_fault_) control_fault_->store(true);
   active_ = false;
-  start_prepared_ = false;
   pending_interval_us_.reset();
   ClearCommands();
 }
@@ -211,7 +244,7 @@ CallbackReturn BoardSystem::Release() {
   std::lock_guard lock(session_mutex_);
   ResetClaims();
   const bool released = !group_ || Check(group_->Close());
-  control_fault_.reset();
+  session_.reset();
   return released ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
 }
 
@@ -226,21 +259,26 @@ CallbackReturn BoardSystem::on_error(const rclcpp_lifecycle::State&) {
 }
 
 bool BoardSystem::CanStart() const {
-  return active_ && (!control_fault_ || !control_fault_->load()) &&
+  return active_ && (!session_ || !session_->fault) &&
          (group_->state() == State::kInactive || group_->state() == State::kActive);
 }
 
 return_type BoardSystem::prepare_command_mode_switch(const std::vector<std::string>& start,
                                                      const std::vector<std::string>& stop) {
   std::lock_guard lock(session_mutex_);
-  start_prepared_ = false;
-  for (auto& joint : joints_) {
-    joint.stopping = std::find(stop.begin(), stop.end(), joint.key) != stop.end();
-    start_prepared_ |= std::find(start.begin(), start.end(), joint.key) != start.end();
+  prepared_start_.reset();
+  bool starting = false;
+  for (const auto& joint : joints_) {
+    const auto count = std::count(start.begin(), start.end(), joint.key);
+    if (count > 1) return return_type::ERROR;
+    starting |= count == 1;
   }
-  if (start_prepared_ && !CanStart()) {
-    start_prepared_ = false;
-    return return_type::ERROR;
+  if (starting && !CanStart()) return return_type::ERROR;
+  const auto generation = session_ ? session_->PrepareSwitch() : 0;
+  if (starting) prepared_start_ = generation;
+  for (auto& joint : joints_) {
+    joint.starting = std::find(start.begin(), start.end(), joint.key) != start.end();
+    joint.stopping = std::find(stop.begin(), stop.end(), joint.key) != stop.end();
   }
   return return_type::OK;
 }
@@ -249,18 +287,26 @@ return_type BoardSystem::perform_command_mode_switch(const std::vector<std::stri
                                                      const std::vector<std::string>& stop) {
   std::lock_guard lock(session_mutex_);
   if (!CheckSession()) return return_type::ERROR;
-  start_prepared_ = false;
+  const auto prepared = std::exchange(prepared_start_, std::nullopt);
+  bool starting = false;
+  bool matches = true;
+  for (const auto& joint : joints_) {
+    const auto count = std::count(start.begin(), start.end(), joint.key);
+    starting |= count != 0;
+    matches &= count == joint.starting;
+  }
+  if (starting &&
+      (!matches || !prepared || !CanStart() || (session_ && !session_->BeginStart(*prepared)))) {
+    Check(absl::FailedPreconditionError("Controller start has no matching active preparation"));
+    return return_type::ERROR;
+  }
   bool changed = false;
   bool complete = true;
   for (auto& joint : joints_) {
     joint.stopping = false;
-    const bool starting = std::find(start.begin(), start.end(), joint.key) != start.end();
-    if (starting && !CanStart()) {
-      Check(absl::FailedPreconditionError("Board unavailable during controller start"));
-      return return_type::ERROR;
-    }
-    if (starting || std::find(stop.begin(), stop.end(), joint.key) != stop.end()) {
-      joint.claimed = starting;
+    const bool claim = starting && joint.starting;
+    if (claim || std::find(stop.begin(), stop.end(), joint.key) != stop.end()) {
+      joint.claimed = claim;
       changed = true;
     }
     complete &= joint.claimed;

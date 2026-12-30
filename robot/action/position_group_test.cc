@@ -161,6 +161,30 @@ TEST_F(PositionGroupTest, LateFeedbackCannotReplaceTheLastCompleteSampleOrRearm)
   EXPECT_TRUE(group.Arm().ok());
 }
 
+TEST_F(PositionGroupTest, ExpiredFirstReadDisablesBothMotorsBeforePollingTheSecond) {
+  UseFeetech();
+  PositionGroup group(config, bindings, 10ms, Time);
+  wire->Reply(1, {0, 4});
+  wire->Reply(2, {0, 3});
+  ASSERT_TRUE(group.Open().ok());
+  wire->Hold(1, 1024, 100);
+  wire->Hold(2, 768, 100);
+  wire->Reply(1, {0, 4});
+  wire->Reply(2, {0, 3});
+  ASSERT_TRUE(group.Arm().ok());
+  const auto previous = group.positions_rad();
+  const auto before = wire->written_.size();
+  wire->Reply(1, {0, 2});
+  wire->Reply(2);
+  wire->Reply(1);
+  step = 10ms;
+  const auto late = group.Read();
+  EXPECT_TRUE(absl::IsDeadlineExceeded(late)) << late;
+  EXPECT_EQ(group.positions_rad(), previous);
+  EXPECT_EQ(group.state(), State::kFaulted);
+  EXPECT_EQ(wire->written_.size(), before + 3);
+}
+
 TEST_F(PositionGroupTest, InhibitsRemainingWritesAndLatchesAnOverrunEvenOnTheLastWrite) {
   for (int completed : {1, 2}) {
     PositionGroup group(config, bindings, 10ms, Time);

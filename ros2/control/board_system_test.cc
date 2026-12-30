@@ -113,12 +113,17 @@ class BoardSystemTest : public testing::Test {
     wire->Reply(11, {0, 3});
   }
 
+  static return_type Start(BoardSystem& board, const std::vector<std::string>& keys) {
+    const auto result = board.prepare_command_mode_switch(keys, {});
+    return result == return_type::OK ? board.perform_command_mode_switch(keys, {}) : result;
+  }
+
   void ActivateFeetech(uint8_t elbow_return_level = 1) {
     ASSERT_NO_FATAL_FAILURE(ConfigureFeetech(elbow_return_level));
     wire->Hold(12, 1024, 100);
     wire->Hold(11, 768, 100, elbow_return_level);
     Positions();
-    ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+    ASSERT_EQ(Start(system, claims), return_type::OK);
   }
 
   void ConfigureBoardPair(BoardSystem& peer) {
@@ -180,7 +185,7 @@ TEST_F(BoardSystemTest, JoshuaMockRoundTripsOrderedSiPositionsAcrossLifecycle) {
   EXPECT_DOUBLE_EQ(states[1]->get_optional().value(), kSts3215Ticks.ToRadians(512));
   Command(0.5, 1.25);
   ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
-  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(Start(system, claims), return_type::OK);
   ASSERT_EQ(system.write(time, period), return_type::OK);
   ASSERT_EQ(system.read(time, period), return_type::OK);
   EXPECT_DOUBLE_EQ(states[0]->get_optional().value(), 0);
@@ -225,7 +230,7 @@ TEST_F(BoardSystemTest, FaultRecoveryRequiresReconfigurationActivationAndNewClai
   ASSERT_NO_FATAL_FAILURE(Initialize());
   ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
   ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
-  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(Start(system, claims), return_type::OK);
   Command(0.5, 1.6);
   EXPECT_EQ(system.write(time, period), return_type::ERROR);
   EXPECT_EQ(system.on_deactivate(state), CallbackReturn::SUCCESS);
@@ -235,7 +240,7 @@ TEST_F(BoardSystemTest, FaultRecoveryRequiresReconfigurationActivationAndNewClai
   ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
   Command(0.5, 1.25);
   EXPECT_EQ(system.write(time, period), return_type::OK);
-  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(Start(system, claims), return_type::OK);
   EXPECT_EQ(system.write(time, period), return_type::OK);
   ASSERT_EQ(system.read(time, period), return_type::OK);
   EXPECT_DOUBLE_EQ(states[0]->get_optional().value(), 0);
@@ -346,15 +351,39 @@ TEST_F(BoardSystemTest, FailureIdentifyingSecondServoReleasesBusForExplicitRetry
 TEST_F(BoardSystemTest, IncompleteOwnershipCannotEnableTorqueOrReplayTargets) {
   ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
   const auto before = wire->written_.size();
-  ASSERT_EQ(system.perform_command_mode_switch({"wrist/position"}, {}), return_type::OK);
+  ASSERT_EQ(Start(system, {"wrist/position"}), return_type::OK);
   Command(0.2, 1.3);
   ASSERT_EQ(system.write(time, period), return_type::OK);
   EXPECT_EQ(wire->written_.size(), before);
   ASSERT_EQ(system.on_deactivate(state), CallbackReturn::SUCCESS);
   EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
   ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
-  ASSERT_EQ(system.perform_command_mode_switch({"elbow/position"}, {}), return_type::OK);
+  ASSERT_EQ(Start(system, {"elbow/position"}), return_type::OK);
   EXPECT_EQ(system.write(time, period), return_type::OK);
+  EXPECT_EQ(wire->written_.size(), before);
+}
+
+TEST_F(BoardSystemTest, OverlappingStartsCannotCompleteAPartialClaim) {
+  ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
+  const auto before = wire->written_.size();
+  ASSERT_EQ(Start(system, {claims[0]}), return_type::OK);
+  const std::vector<std::string> overlapping{claims[0], claims[0], claims[1]};
+  EXPECT_EQ(system.prepare_command_mode_switch(overlapping, {claims[0]}), return_type::ERROR);
+  ASSERT_EQ(system.prepare_command_mode_switch({claims[0]}, {claims[0]}), return_type::OK);
+  ASSERT_EQ(system.perform_command_mode_switch({claims[0]}, {claims[0]}), return_type::OK);
+  EXPECT_EQ(system.write(time, period), return_type::OK);
+  EXPECT_EQ(wire->written_.size(), before);
+}
+
+TEST_F(BoardSystemTest, StartMustMatchThePreparedInterfacesInTheCurrentLifecycle) {
+  ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
+  const auto before = wire->written_.size();
+  ASSERT_EQ(system.prepare_command_mode_switch({claims[0]}, {}), return_type::OK);
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(system.on_deactivate(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
   EXPECT_EQ(wire->written_.size(), before);
 }
 
@@ -415,7 +444,7 @@ TEST_F(BoardSystemTest, AbandonedStopFaultRequiresExplicitRecovery) {
   ASSERT_NO_FATAL_FAILURE(Initialize());
   ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
   ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
-  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(Start(system, claims), return_type::OK);
   ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
   ASSERT_TRUE(commands[0]->set_value(0.5));
   ASSERT_EQ(system.write(time, period), return_type::OK);
@@ -463,7 +492,7 @@ TEST_F(BoardSystemTest, LostClaimDisablesTheBoardUntilReclaimedWithFreshFeedback
   wire->Hold(12, 1024, 100);
   wire->Hold(11, 768, 100);
   Positions();
-  ASSERT_EQ(system.perform_command_mode_switch({"wrist/position"}, {}), return_type::OK);
+  ASSERT_EQ(Start(system, {"wrist/position"}), return_type::OK);
   EXPECT_TRUE(std::isnan(commands[1]->get_optional().value()));
   const auto armed = wire->written_.size();
   EXPECT_EQ(system.write(time, period), return_type::OK);
@@ -484,7 +513,7 @@ TEST_F(BoardSystemTest, WrongModelOnlyDisablesPreviouslyActivatedJoints) {
   wire->Reply(11, {0});
   wire->Reply(11, {0, 0, 255, 15});
   wire->Reply(12);
-  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  EXPECT_EQ(Start(system, claims), return_type::ERROR);
   const auto& packets = wire->written_;
   EXPECT_EQ(
       std::count(
@@ -503,7 +532,7 @@ TEST_F(BoardSystemTest, FailedHoldRollsBackEachJointOnceInReverseOrder) {
   wire->Reply(11, {0, 3, 0, 0});
   wire->Reply(11);
   wire->Reply(12);
-  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  EXPECT_EQ(Start(system, claims), return_type::ERROR);
   const auto& packets = wire->written_;
   const auto size = packets.size();
   ASSERT_GE(size, 2u);
@@ -520,7 +549,7 @@ TEST_F(BoardSystemTest, FailedHoldRollsBackEachJointOnceInReverseOrder) {
 TEST_F(BoardSystemTest, FailedFirstHoldReadBlocksReuseEvenBeforeAnyGoalWrite) {
   ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
   wire->QueueResponse({});
-  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  EXPECT_EQ(Start(system, claims), return_type::ERROR);
   EXPECT_EQ(system.on_error(state), CallbackReturn::ERROR);
   EXPECT_EQ(system.on_configure(state), CallbackReturn::ERROR);
   EXPECT_EQ(opens, 1);
@@ -530,11 +559,81 @@ TEST_F(BoardSystemTest, FailedFirstHoldWithUnconfirmedRollbackBlocksReuse) {
   ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
   wire->HoldPreflight(12, 1024);
   wire->QueueResponse({});
-  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  EXPECT_EQ(Start(system, claims), return_type::ERROR);
   EXPECT_EQ(wire->write_calls_, 1);
   EXPECT_EQ(wire->written_.back(), ft::BuildWritePacket(12, ft::kRegTorqueEnable, {0}));
   EXPECT_EQ(system.on_error(state), CallbackReturn::ERROR);
   EXPECT_EQ(system.on_configure(state), CallbackReturn::ERROR);
+}
+
+TEST_F(BoardSystemTest, RejectedStartDoesNotFaultAnIdlePeerDuringMaintenance) {
+  BoardSystem peer;
+  ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
+  ASSERT_EQ(peer.on_deactivate(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::ERROR);
+  ASSERT_EQ(peer.on_activate(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.on_deactivate(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.on_cleanup(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(peer.read(time, period), return_type::OK);
+  EXPECT_EQ(peer.write(time, period), return_type::OK);
+}
+
+TEST_F(BoardSystemTest, ReconfiguringOneBoardInvalidatesBothPendingStarts) {
+  BoardSystem peer;
+  ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
+  const auto before = wire->written_.size();
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.on_deactivate(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(peer.on_cleanup(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(peer.on_configure(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(peer.on_activate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  EXPECT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  EXPECT_EQ(wire->written_.size(), before);
+}
+
+TEST_F(BoardSystemTest, AbandonedPreparationAllowsMaintenanceAndAFreshSwitch) {
+  BoardSystem peer;
+  ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.on_deactivate(state), CallbackReturn::SUCCESS);
+  wire->Reply(12, {0, 4});
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  ASSERT_EQ(peer.on_activate(state), CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::OK);
+  wire->Hold(12, 1024, 100);
+  wire->Reply(12, {0, 4});
+  ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::OK);
+  wire->Reply(12);
+  EXPECT_EQ(system.perform_command_mode_switch({}, claims), return_type::OK);
+  EXPECT_EQ(peer.perform_command_mode_switch({}, claims), return_type::OK);
+}
+
+TEST_F(BoardSystemTest, WithdrawalDuringPerformDisarmsAnAlreadyStartedPeer) {
+  BoardSystem peer;
+  ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(system.on_deactivate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(peer.write(time, period), return_type::ERROR);
+}
+
+TEST_F(BoardSystemTest, AbandonedStartCannotOutliveAnotherControllersStartAndStop) {
+  BoardSystem peer;
+  ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(Start(peer, {claims[1]}), return_type::OK);
+  ASSERT_EQ(peer.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
+  ASSERT_EQ(peer.perform_command_mode_switch({}, {claims[1]}), return_type::OK);
+  ASSERT_EQ(system.on_deactivate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(peer.read(time, period), return_type::OK);
 }
 
 TEST_F(BoardSystemTest, WithdrawalBetweenPrepareAndPerformPreventsPeerEnable) {
@@ -562,6 +661,8 @@ TEST_F(BoardSystemTest, StoppingBeforeHardwareDeactivationKeepsThePeerAvailable)
 TEST_F(BoardSystemTest, FailedHoldWithdrawsAPeerAlreadyArmedDuringTheSwitch) {
   BoardSystem peer;
   ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::OK);
   ASSERT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::OK);
   ASSERT_TRUE(commands[1]->set_value(1.1));
 
@@ -578,6 +679,8 @@ TEST_F(BoardSystemTest, LaterBoardRejectionInhibitsTheNextWriteButCannotRecallTh
   ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
   wire->Hold(12, 1024, 100);
   wire->Reply(12, {0, 4});
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::OK);
   ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
   ASSERT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::OK);
   const auto before = wire->written_.size();
@@ -638,6 +741,7 @@ TEST_F(BoardSystemTest, DeactivationWaitsForAnInFlightModeSwitchAndDisablesBothM
   wire->Reply(11);
   wire->Reply(12);
   bus->pause = true;
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
   auto start = std::async(std::launch::async,
                           [&] { return system.perform_command_mode_switch(claims, {}); });
   ASSERT_EQ(bus->entered.get_future().wait_for(2s), std::future_status::ready);
