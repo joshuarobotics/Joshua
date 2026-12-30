@@ -76,6 +76,15 @@ class ActivationTest(unittest.TestCase):
             ros.spin_until_future_complete.side_effect = spin_service
             activate.activate(self.node, self.directory)
 
+    def test_visible_duplicate_manager_blocks_description(self):
+        self.node.get_node_names_and_namespaces.return_value = [
+            ("controller_manager", "/"),
+            ("controller_manager", "/"),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "Expected one /controller_manager"):
+            self.start()
+        self.node.create_publisher.return_value.publish.assert_not_called()
+
     def test_invalid_feedback_during_configuration_prevents_switch(self):
         for positions in ((math.nan, 0.1), (0.2,)):
             with self.subTest(positions=positions):

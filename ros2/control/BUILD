@@ -33,7 +33,7 @@ pkg_tar(
         ":plugin_manifest": "opt/ros/jazzy/share/joshua_control/package.xml",
         ":map_joint_control": "usr/lib/joshua/control/map_joint_control",
         "activate.py": "usr/lib/joshua/control/activate",
-        "manager.sh": "usr/lib/joshua/control/manager",
+        "manager.py": "usr/lib/joshua/control/manager",
         "joshua_control.xml": "opt/ros/jazzy/share/joshua_control/joshua_control.xml",
         "plugin_index": "opt/ros/jazzy/share/ament_index/resource_index/hardware_interface__pluginlib__plugin/joshua_control",
     },

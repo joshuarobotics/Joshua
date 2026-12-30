@@ -184,8 +184,14 @@ docker compose run --rm build-control-u24-x86 bash -ec '
 ```
 
 [NodeManager](../launcher/node_manager/AGENTS.md#coordinated-joint-control)
-supervises both processes. [The manager command](control/manager.sh)
-uses NodeManager's private copies of the validated preset and model to
+supervises both processes. [The manager command](control/manager.py)
+reserves one Joshua Controller Manager per ROS domain in the local Linux
+network namespace. It binds an abstract Unix socket before mapping and
+passes the descriptor through `exec`. The socket carries no traffic and
+the kernel releases the name on exit, including after a crash. This blocks
+concurrent local launches even before ROS discovery sees the first manager.
+
+The manager uses NodeManager's private copies of the validated preset and model to
 generate the description and controller parameters. It exports that same
 preset as `JOSHUA_CONTROL_CONFIG` for BoardSystem. The first readiness
 signal confirms mapping and releases the other jobs before the manager
@@ -197,8 +203,9 @@ clock domain. These clocks provide no cross-domain timing guarantee.
 
 [Startup](control/activate.py) waits for the manager to subscribe on a
 per-launch topic and checks that exactly one `/controller_manager` is
-visible before publishing the generated description. Discovery is
-asynchronous, so separate ROS domains are still necessary for separate robots.
+visible before publishing the generated description. External managers and
+other network namespaces do not share the reservation. Discovery is
+asynchronous, so use separate ROS domains for separate robots.
 It activates the joint state broadcaster first and waits
 for a complete, finite position sample on `/joint_states` with the expected
 joint names and a single broadcaster. From that point, invalid feedback

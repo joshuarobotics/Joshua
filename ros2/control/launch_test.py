@@ -91,10 +91,10 @@ class ControlLaunchTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"Missing {text}: {self.log.read_text()}")
 
-    def assert_reaped(self):
+    def assert_reaped(self, expected=2):
         output = self.log.read_text()
         pids = re.findall(r"Joshua: joint_control\w* pid=(\d+) guardian=(\d+)", output)
-        self.assertEqual(len(pids), 2, output)
+        self.assertEqual(len(pids), expected, output)
         for pair in pids:
             for pid in pair:
                 self.assertFalse(Path(f"/proc/{pid}").exists(), output)
@@ -244,14 +244,30 @@ class ControlLaunchTest(unittest.TestCase):
         first_log = self.wait_for("Node startup checks completed")
         self.assertIn("Loading hardware", first_log)
         first = self.process
+        pid = int(re.search(r"Joshua: joint_control pid=(\d+)", first_log)[1])
         self.log = self.root / "second"
-        self.start()
-        self.assertNotEqual(self.process.wait(timeout=16), 0)
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            self.start()
+            self.wait_for("Expected one /controller_manager")
+            self.assertNotEqual(self.process.wait(timeout=16), 0)
+        finally:
+            os.kill(pid, signal.SIGCONT)
         log = self.log.read_text()
-        self.assertIn("Expected one /controller_manager", log)
         self.assertNotIn("Loading hardware", log)
+        self.assertNotIn("joint_control_startup pid=", log)
         self.assertIsNone(first.poll())
-        self.assert_reaped()
+        self.assert_reaped(expected=1)
+
+    def test_managers_in_different_ros_domains_can_run_together(self):
+        self.start()
+        self.wait_for("Node startup checks completed")
+        first = self.process
+        self.log = self.root / "other_domain"
+        self.env["ROS_DOMAIN_ID"] = str(int(self.env["ROS_DOMAIN_ID"]) + 1)
+        self.start()
+        self.wait_for("Node startup checks completed")
+        self.assertIsNone(first.poll())
 
     def test_invalid_model_blocks_other_nodes_before_launch(self):
         preset = self.root / "mixed.pbtxt"
