@@ -26,7 +26,6 @@ absl::Status ValidateConfig(const config::Config& config);
 
 using robot::action::JointCapabilities;
 using robot::action::JointInterface;
-using robot::action::JointPositionLimits;
 
 enum class ControlBoardOwner { kJoshua, kVendor };
 
@@ -53,11 +52,6 @@ const std::string& ModelJointName(const robot::action::Actuator& actuator);
 
 absl::StatusOr<ResolvedJointMapping> ValidateAndResolveJointMapping(const Config& config,
                                                                     const PhysicalLayout& model);
-
-using JointLimitsByName = std::map<std::string, JointPositionLimits>;
-
-absl::StatusOr<JointLimitsByName> ValidateAndResolveJointLimits(const Config& config,
-                                                                const PhysicalLayout& model);
 
 // Shared by preset validation and runtime checks of the inherited domain.
 absl::Status ValidateRos2Network(const Ros2NetworkConfig& config);

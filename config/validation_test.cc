@@ -77,7 +77,6 @@ TEST(ValidationTest, JointControlIsOptInAndRequiresAValidRateAndBindings) {
   cfg.mutable_robot()->clear_joint_control();
   EXPECT_TRUE(ValidateConfig(cfg).ok());
   EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, PhysicalLayout{}).ok());
-  EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, PhysicalLayout{}).ok());
 }
 
 TEST(ValidationTest, MappingPreservesExactJointAndBoardNames) {
@@ -127,10 +126,7 @@ TEST(ValidationTest, CoordinatedIdentitySurvivesDisplayRenameAndRequiresAnExactM
     EXPECT_EQ(resolved.actuator.actuator_name(), label);
     EXPECT_EQ(ModelJointName(resolved.actuator), "elbow");
     EXPECT_EQ(resolved.channel.index(), 1u);
-    const auto limits = ValidateAndResolveJointLimits(cfg, model);
-    ASSERT_TRUE(limits.ok()) << limits.status();
-    EXPECT_EQ(limits->count("elbow"), 1u);
-    EXPECT_EQ(limits->count(label), 0u);
+    EXPECT_DOUBLE_EQ(resolved.capabilities.position_limits.upper_rad, 3.141592653589793);
   }
   joint.set_actuator_name("elbow");
   joint.set_model_joint_name("Elbow");
@@ -251,37 +247,34 @@ TEST(ValidationTest, JointControlValidatesModelNamesTypesAndRadianLimitsWithoutM
   link.set_joint_type(KinematicLink::REVOLUTE);
   link.set_upper_limit(3.141592653589793);
   link.set_name("unknown");
-  EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
   link.set_name("elbow");
-  ASSERT_TRUE(ValidateAndResolveJointLimits(cfg, model).ok());
+  ASSERT_TRUE(ValidateAndResolveJointMapping(cfg, model).ok());
   link.set_lower_limit(-0.5);
   link.set_upper_limit(3.5);
-  const auto limits = ValidateAndResolveJointLimits(cfg, model);
-  ASSERT_TRUE(limits.ok()) << limits.status();
-  ASSERT_EQ(limits->size(), 1u);
-  ASSERT_EQ(limits->count("elbow"), 1u);
-  EXPECT_DOUBLE_EQ(limits->at("elbow").lower_rad, 0.0);
-  EXPECT_DOUBLE_EQ(limits->at("elbow").upper_rad, 3.141592653589793);
   const auto mapping = ValidateAndResolveJointMapping(cfg, model);
   ASSERT_TRUE(mapping.ok()) << mapping.status();
-  EXPECT_EQ(mapping->joints.at(0).capabilities.position_limits.upper_rad,
-            limits->at("elbow").upper_rad);
+  ASSERT_EQ(mapping->joints.size(), 1u);
+  const auto& joint = mapping->joints.front();
+  EXPECT_EQ(ModelJointName(joint.actuator), "elbow");
+  EXPECT_DOUBLE_EQ(joint.capabilities.position_limits.lower_rad, 0.0);
+  EXPECT_DOUBLE_EQ(joint.capabilities.position_limits.upper_rad, 3.141592653589793);
   for (auto type : {KinematicLink::FIXED, KinematicLink::PRISMATIC, KinematicLink::JOINT_INVALID}) {
     link.set_joint_type(type);
-    EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
+    EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
   }
   link.set_joint_type(KinematicLink::REVOLUTE);
   link.set_lower_limit(0.01);
-  EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
   link.set_lower_limit(0);
   for (double limit :
        {3.14, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
     link.set_upper_limit(limit);
-    EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
+    EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
   }
   link.set_upper_limit(3.15);
   *model.add_links() = link;
-  EXPECT_FALSE(ValidateAndResolveJointLimits(cfg, model).ok());
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
   EXPECT_EQ(cfg.SerializeAsString(), original);
 }
 
@@ -397,9 +390,20 @@ TEST(ValidationTest, JointControlAllowsOneOwnerForMultipleDistinctChannels) {
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   control.set_vendor_boards(1, "unknown");
   EXPECT_FALSE(ValidateConfig(cfg).ok());
-  control.clear_vendor_boards();
-  *robot.add_boards() = board;
-  EXPECT_FALSE(ValidateConfig(cfg).ok());
+}
+
+TEST(ValidationTest, RejectsDuplicateControlBoardNamesEvenWhenOnlyOneHasTheChannel) {
+  auto cfg = ControlledArm();
+  auto& robot = *cfg.mutable_robot();
+  auto* other = robot.add_boards();
+  other->set_board_type(robot::board::MOCK);
+  other->set_name("other");
+  other->add_channels()->set_index(9);
+  ASSERT_TRUE(ValidateConfig(cfg).ok());
+  other->set_name("bus");
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
+  robot.mutable_boards()->SwapElements(0, 1);
+  EXPECT_EQ(ValidateConfig(cfg).code(), absl::StatusCode::kInvalidArgument);
 }
 
 TEST(ValidationTest, JointControlRejectsDuplicateMockChannelIndices) {

@@ -107,7 +107,8 @@ Its metadata shares implementing factory tables and never invokes their
 creators. Device reports show declared configuration with compatibility and
 hardware readiness unverified. Coordinated joints use stable `joint:<id>`
 device IDs. Lookup also accepts `actuator:<name>` using the current display
-name. A report retains the `actuator` kind and `configured.actuator` field,
+name. The inventory's 512-byte limit applies to the reported device ID.
+A report retains the `actuator` kind and `configured.actuator` field,
 with no legacy node assignment. Legacy actions keep `actuator:<name>` IDs.
 For hardware models and historical test runs,
 read `docs/hardware_catalog/*.json` or run `//tools:hardware_catalog_cli`
@@ -551,9 +552,8 @@ the group's requested rate, one entry per referenced board keyed by name
 (type, connection and owner), and each resolved actuator and channel in
 command order. `joint_index_by_id` maps actuator IDs to positions in this
 ordered vector. Each joint specifies its model type, command and state
-interfaces, and operational limits. `ModelJointName` resolves the model
-binding for both validation and adapters. `ValidateAndResolveJointLimits`
-returns bounds keyed by the resolved model joint name.
+interfaces, and operational limits in `capabilities.position_limits`.
+`ModelJointName` resolves the model binding for both validation and adapters.
 
 After resolving a board and channel, pass the actuator, board type and
 channel to [`ResolveMotorCapabilities`](../robot/action/motors/motor_capabilities.h).

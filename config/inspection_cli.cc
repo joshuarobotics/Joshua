@@ -111,7 +111,7 @@ absl::StatusOr<Value> Devices(const config::Config& cfg, const std::string& id) 
     const auto& device_id = stable_id.empty() ? named_id : stable_id;
     if (!id.empty() && id != device_id && id != named_id) return;
     ++total;
-    if (id.empty() && (devices.list_value().values_size() >= 128 || named_id.size() > 512)) return;
+    if (id.empty() && (devices.list_value().values_size() >= 128 || device_id.size() > 512)) return;
     Value v = Object();
     Set(v, "device_id", Text(device_id));
     Set(v, "kind", Text(kind));

@@ -107,6 +107,21 @@ class InspectionCliTest(unittest.TestCase):
         self.assertEqual(self.inspect(preset, "joint:101")["device"]["name"], "elbow")
         self.assertEqual(self.inspect(preset, "actuator:Wrist #2", "NOT_FOUND"), {})
 
+    def test_inventory_length_limit_uses_the_reported_device_id(self):
+        label = "腕" * 200
+        preset = PRESET.replace("Wrist #2", label)
+        key = "joint:18446744073709551615"
+        for size, omitted in ((512, 0), (513, 1)):
+            with self.subTest(size=size):
+                name = "h" * (size - len("actuator:"))
+                config = preset.replace('"hand"', f'"{name}"')
+                inventory = self.inspect(config)
+                devices = {d["device_id"]: d for d in inventory["devices"]}
+                self.assertEqual(inventory["omitted_devices"], omitted)
+                self.assertEqual(devices[key]["name"], label)
+                self.assertEqual(self.inspect(config, key)["device"], devices[key])
+                self.assertEqual("actuator:" + name in devices, size == 512)
+
     def test_description_searches_past_inventory_limit(self):
         boards = "".join(
             f'boards {{ name: "extra{i}" board_type: MOCK }}' for i in range(126)

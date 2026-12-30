@@ -401,6 +401,7 @@ absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
   mapping.joints.reserve(control.joints_size());
   std::set<std::string> display_names;
   std::set<std::string> model_names;
+  std::map<std::string, const robot::board::Board*> source_boards;
   std::set<std::pair<std::string, uint32_t>> channels;
   for (const auto& joint : control.joints()) {
     const auto& name = joint.actuator_name();
@@ -426,20 +427,20 @@ absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
       return absl::InvalidArgumentError("Duplicate joint_control model joint: " + model_name);
     if (!channels.emplace(board_name, joint.channel()).second)
       return absl::InvalidArgumentError("Duplicate joint_control channel for " + name);
-    if (!mapping.boards.count(board_name)) {
+    auto& board = source_boards[board_name];
+    if (!board) {
       if (!IsMappingName(board_name))
         return absl::InvalidArgumentError(
             "Joint " + name + " requires a printable board_name without surrounding whitespace");
-      ABSL_ASSIGN_OR_RETURN(const auto* board,
+      ABSL_ASSIGN_OR_RETURN(board,
                             robot::board::ResolveBoardConfig(robot.boards(), name, board_name));
       ABSL_ASSIGN_OR_RETURN(auto resolved, ResolveControlBoard(*board));
       mapping.boards.emplace(board_name, std::move(resolved));
       if (board->has_comm())
         connections.push_back({"Control board " + board_name, std::nullopt, board->comm()});
     }
-    ABSL_ASSIGN_OR_RETURN(
-        const auto binding,
-        robot::board::ResolveChannelConfig(robot.boards(), name, board_name, joint.channel()));
+    ABSL_ASSIGN_OR_RETURN(const auto binding,
+                          robot::board::ResolveChannelConfig(*board, name, joint.channel()));
     if (joint.actuator_type() != robot::action::ACTUATOR_INVALID || joint.has_comm() ||
         joint.has_control_policy())
       return absl::InvalidArgumentError("Joint " + name +
@@ -964,15 +965,6 @@ absl::StatusOr<ResolvedJointMapping> ValidateAndResolveJointMapping(const Config
       return absl::InvalidArgumentError("Operational limits exceed model bounds for joint " + name);
   }
   return mapping;
-}
-
-absl::StatusOr<JointLimitsByName> ValidateAndResolveJointLimits(const Config& config,
-                                                                const PhysicalLayout& model) {
-  ABSL_ASSIGN_OR_RETURN(auto mapping, ValidateAndResolveJointMapping(config, model));
-  JointLimitsByName limits;
-  for (const auto& joint : mapping.joints)
-    limits.emplace(ModelJointName(joint.actuator), joint.capabilities.position_limits);
-  return limits;
 }
 
 absl::Status ValidateRos2Network(const Ros2NetworkConfig& config) {
