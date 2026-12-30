@@ -18,6 +18,7 @@ cc_library(
         ":position_units",
         "//robot/board/factory:board_resolver",
         "//robot/board/factory:motor_channel_validation",
+        "//robot/board/feetech_bus:feetech_bus_config",
         "//utils:status_macros",
     ],
     visibility = ["//visibility:public"],

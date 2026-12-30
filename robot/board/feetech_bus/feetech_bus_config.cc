@@ -38,6 +38,18 @@ absl::Status ValidateServoBusChannelConfig(const Board& board, const Channel& ch
   return absl::OkStatus();
 }
 
+absl::Status ValidateFeetechPositionHold(const Board& board) {
+  constexpr auto kReadbackBytes =
+      feetech::kReadPacketBytes + feetech::kStatusPacketOverheadBytes + feetech::kGoalBlockBytes;
+  if (comm::SerialOptions(board.comm().serial_config()).max_transfer_bytes < kReadbackBytes)
+    return absl::InvalidArgumentError(
+        absl::StrCat("Feetech board '",
+                     board.name(),
+                     "' position hold requires serial_config.io_policy.max_transfer_bytes >= ",
+                     kReadbackBytes));
+  return absl::OkStatus();
+}
+
 absl::Status ValidateFeetechBusConfig(const Board& config) {
   if (config.protocol() != BOARD_PROTOCOL_UNSPECIFIED) {
     return absl::InvalidArgumentError("FEETECH_BUS does not speak JoshuaWire.");

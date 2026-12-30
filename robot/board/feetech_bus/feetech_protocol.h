@@ -24,6 +24,7 @@ inline constexpr uint8_t kRegGoalPosition = 0x2A;
 // registers), matching the wire shape the pre-board-layer Sts3215Driver used.
 inline constexpr uint8_t kRegMovingTime = 0x2C;
 inline constexpr uint8_t kRegMovingSpeed = 0x2E;
+inline constexpr uint8_t kGoalBlockBytes = 6;
 inline constexpr uint8_t kRegPresentPosition = 0x38;
 inline constexpr uint8_t kRegModelNumber = 0x03;
 // 0: replies to reads/PING only; 1: replies to writes as well. Discover this
@@ -33,6 +34,7 @@ inline constexpr uint8_t kRegStatusReturnLevel = 0x08;
 // Bytes on the wire for a status/response packet with zero parameter bytes:
 // 0xFF 0xFF id length error checksum.
 inline constexpr size_t kStatusPacketOverheadBytes = 6;
+inline constexpr size_t kReadPacketBytes = 8;
 
 // Builds a PING instruction packet (robot/board/AGENTS.md IDENTIFY).
 std::vector<uint8_t> BuildPingPacket(uint8_t servo_id);

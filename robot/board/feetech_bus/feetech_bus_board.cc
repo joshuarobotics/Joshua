@@ -19,6 +19,7 @@ namespace robot::board {
 
 struct FeetechBusSharedState {
   std::shared_ptr<robot::comm::CallerSizedMessageTransport> transport;
+  absl::Status hold_config_status;
   // Allows one request/response exchange at a time on the half-duplex bus.
   std::mutex bus_mutex;
   // Protected by bus_mutex. Vendor replies have no transaction identity, so a
@@ -90,6 +91,7 @@ class FeetechBusChannel : public BoardChannel {
 
   absl::Status EnableAtPresentPosition(float lower, float upper, uint32_t move_speed) override {
     std::lock_guard lock(state_->bus_mutex);
+    ABSL_RETURN_IF_ERROR(state_->hold_config_status);
     if (state_->feedback_uncertain)
       return absl::FailedPreconditionError(
           "Restart the Feetech session after uncertain feedback before position hold");
@@ -160,7 +162,8 @@ class FeetechBusChannel : public BoardChannel {
   }
 
   absl::Status VerifyHoldLocked(uint16_t position) {
-    ABSL_ASSIGN_OR_RETURN(auto goal, ReadForEnableLocked(feetech::kRegGoalPosition, 6));
+    ABSL_ASSIGN_OR_RETURN(auto goal,
+                          ReadForEnableLocked(feetech::kRegGoalPosition, feetech::kGoalBlockBytes));
     ABSL_ASSIGN_OR_RETURN(auto feedback, ReadForEnableLocked(feetech::kRegPresentPosition, 4));
     if (feetech::DecodeUint16Le(goal[0], goal[1]) != position ||
         feetech::DecodeUint16Le(goal[4], goal[5]) != staged_move_speed_ ||
@@ -291,6 +294,7 @@ absl::Status FeetechBusBoard::Init(const robot::board::Board& config) {
   ABSL_RETURN_IF_ERROR(ValidateFeetechBusConfig(config));
 
   auto state = std::make_shared<FeetechBusSharedState>();
+  state->hold_config_status = ValidateFeetechPositionHold(config);
   ABSL_ASSIGN_OR_RETURN(auto comm, robot::comm::CommFactory::CreateComm(config.comm()));
   ABSL_ASSIGN_OR_RETURN(auto message,
                         robot::comm::GetCommTransport<robot::comm::MessageTransport>(comm));

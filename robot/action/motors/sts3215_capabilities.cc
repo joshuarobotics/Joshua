@@ -4,6 +4,7 @@
 
 #include "robot/action/motors/position_units.h"
 #include "robot/board/factory/board_resolver.h"
+#include "robot/board/feetech_bus/feetech_bus_config.h"
 #include "utils/status_macros.h"
 
 namespace robot::action::internal {
@@ -82,7 +83,7 @@ absl::Status ValidateSts3215Action(const SingleAction& action,
   if (!HasSingleTurnLimits(actuator) || !HasValidMoveSpeed(sts))
     return absl::InvalidArgumentError(
         "STS3215 position hold requires single-turn limits and positive speed");
-  return absl::OkStatus();
+  return board::ValidateFeetechPositionHold(*binding.board);
 }
 
 }  // namespace robot::action::internal

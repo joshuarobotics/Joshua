@@ -232,6 +232,26 @@ TEST_F(BoardSystemTest, OneFeetechSessionHoldsThenConsumesEachFreshCommandOnce) 
   EXPECT_EQ(wire.use_count(), 1);
 }
 
+TEST_F(BoardSystemTest, HoldBudgetIsCheckedAtGenerationAndBeforeOpeningTheBus) {
+  UseFeetech();
+  for (auto& joint : *config.mutable_robot()->mutable_joint_control()->mutable_joints())
+    joint.mutable_sts3215_config()->clear_hold_position_on_enable();
+  auto* policy = config.mutable_robot()
+                     ->mutable_boards(0)
+                     ->mutable_comm()
+                     ->mutable_serial_config()
+                     ->mutable_io_policy();
+  policy->set_max_transfer_bytes(20);
+  ASSERT_NO_FATAL_FAILURE(Prepare());
+  policy->set_max_transfer_bytes(19);
+  EXPECT_FALSE(MapJointControl(config, model).ok());
+  std::string text;
+  ASSERT_TRUE(google::protobuf::TextFormat::PrintToString(config, &text));
+  std::ofstream(path) << text;
+  EXPECT_EQ(system.init(params), CallbackReturn::ERROR);
+  EXPECT_EQ(opens, 0);
+}
+
 TEST_F(BoardSystemTest, FailureIdentifyingSecondServoReleasesBusForExplicitRetry) {
   UseFeetech();
   ASSERT_NO_FATAL_FAILURE(Initialize());

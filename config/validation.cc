@@ -469,6 +469,10 @@ absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
       return absl::InvalidArgumentError("Vendor board requires a physical bus: " + name);
     board->second.owner = ControlBoardOwner::kVendor;
   }
+  for (const auto& [name, board] : mapping.boards) {
+    if (board.owner == ControlBoardOwner::kJoshua && board.type == robot::board::FEETECH_BUS)
+      ABSL_RETURN_IF_ERROR(robot::board::ValidateFeetechPositionHold(*source_boards.at(name)));
+  }
   return mapping;
 }
 

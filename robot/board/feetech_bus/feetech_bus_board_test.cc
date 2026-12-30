@@ -317,10 +317,25 @@ TEST_F(FeetechBusBoardTest, SendOnlyHoldRequiresTorqueOffReadbackBeforeReuse) {
   EXPECT_EQ(transport_->write_calls_, 4);
 }
 
+TEST_F(FeetechBusBoardTest, InsufficientReadbackBudgetRejectsHoldWithoutSendingAnything) {
+  QueueIdentifyAcks(5);
+  auto config = MakeArmBusBoard();
+  config.mutable_comm()->mutable_serial_config()->mutable_io_policy()->set_max_transfer_bytes(19);
+  FeetechBusBoard board;
+  ASSERT_TRUE(board.Init(config).ok());
+  auto channel = board.OpenChannel(1).value();
+  const auto calls = transport_->written_.size();
+  EXPECT_EQ(channel->EnableAtPresentPosition(1700, 2300, 100).code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(transport_->written_.size(), calls);
+}
+
 TEST_F(FeetechBusBoardTest, PositionHoldRestoresConfiguredSpeedAfterZeroSpeedAndDisable) {
   QueueIdentifyAcks(5);
   FeetechBusBoard board;
-  ASSERT_TRUE(board.Init(MakeArmBusBoard()).ok());
+  auto config = MakeArmBusBoard();
+  config.mutable_comm()->mutable_serial_config()->mutable_io_policy()->set_max_transfer_bytes(20);
+  ASSERT_TRUE(board.Init(config).ok());
   auto channel = board.OpenChannel(1).value();
   ASSERT_TRUE(channel->SetTarget(TargetMode::kVelocity, 0).ok());
   auto reply = [&](std::vector<uint8_t> data) {

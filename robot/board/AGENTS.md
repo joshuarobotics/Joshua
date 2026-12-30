@@ -60,6 +60,11 @@ servo, read the torque register under the same lock and require zero.
 Missing or nonzero readback faults the bus. Ordinary level 0 torque commands
 retain their send-only behavior. Never retry a write automatically.
 
+The measured STS3215 hold requires at least 20 bytes per serial transfer.
+Reading back position, time and speed takes an 8-byte request and a 12-byte
+reply. Check this budget before opening a configured hold session and reject
+direct hold requests on an undersized bus before sending any packets.
+
 An explicit STS3215 position-hold enable serializes the entire operation on the
 shared bus. It checks the servo model, position mode, native limits, torque,
 velocity and position. The entire configured operational range must fit
