@@ -120,9 +120,12 @@ cc_library(
         ":validation",
         "//launcher:version",
         "//robot/action/factory:action_factory",
+        "//robot/action/proto:action_cc_proto",
         "//robot/board/factory:board_factory",
         "//robot/comm/factory:comm_factory",
         "//robot/perception/factory:perception_factory",
+        "@abseil-cpp//absl/status:status",
+        "@abseil-cpp//absl/status:statusor",
         "@glog",
         "@protobuf",
     ],
@@ -136,6 +139,12 @@ cc_binary(
         ":inspection_cli",
         "@glog",
     ],
+)
+
+py_test(
+    name = "inspection_cli_test",
+    srcs = ["inspection_cli_test.py"],
+    data = [":joshua_inspect_config"],
 )
 
 cc_library(
