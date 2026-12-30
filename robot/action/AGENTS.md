@@ -22,7 +22,8 @@ opens the channel and initializes the registered actuator. The caller owns
 the board lifetime. Coordinated callers use `CheckJointCommand` to preflight
 every target before sending any, `ReadPositionRadians` for SI feedback and
 `EnableAtPresentPosition` for measured activation. On failure, preserve
-the channel's `ABORTED` status for unconfirmed rollback. Callers disable
+the channel's `ABORTED` status for unconfirmed rollback or a failed
+hold read that requires a restart. Callers disable
 only previously activated motors. Unsupported drivers return an error.
 The STS3215 driver shares these checks with `SetAction`
 and keeps the ordinary `SetTorque` policy below.

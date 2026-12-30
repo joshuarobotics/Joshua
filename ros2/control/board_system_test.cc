@@ -325,6 +325,15 @@ TEST_F(BoardSystemTest, FailedHoldRollsBackEachJointOnceInReverseOrder) {
   EXPECT_EQ(system.on_error(state), CallbackReturn::SUCCESS);
 }
 
+TEST_F(BoardSystemTest, FailedFirstHoldReadBlocksReuseEvenBeforeAnyGoalWrite) {
+  ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
+  wire->QueueResponse({});
+  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_error(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_configure(state), CallbackReturn::ERROR);
+  EXPECT_EQ(opens, 1);
+}
+
 TEST_F(BoardSystemTest, FailedFirstHoldWithUnconfirmedRollbackBlocksReuse) {
   ASSERT_NO_FATAL_FAILURE(ConfigureFeetech());
   wire->HoldPreflight(12, 1024);
@@ -421,7 +430,19 @@ TEST_F(BoardSystemTest, LostWriteReplyBlocksCommandsAndReportsUnconfirmedDisable
   EXPECT_EQ(wire.use_count(), 1);
 }
 
-TEST_F(BoardSystemTest, FailedReadDoesNotPublishAPartialSampleOrReplayCommands) {
+TEST_F(BoardSystemTest, FailedInitialFeedbackRequiresRestartBeforeReconfiguration) {
+  UseFeetech();
+  ASSERT_NO_FATAL_FAILURE(Initialize());
+  wire->Identify(11);
+  wire->Identify(12);
+  wire->QueueResponse({});
+  EXPECT_EQ(system.on_configure(state), CallbackReturn::ERROR);
+  EXPECT_EQ(wire.use_count(), 1);
+  EXPECT_EQ(system.on_configure(state), CallbackReturn::ERROR);
+  EXPECT_EQ(opens, 1);
+}
+
+TEST_F(BoardSystemTest, FailedReadDoesNotPublishAPartialSampleOrAllowReconfiguration) {
   ASSERT_NO_FATAL_FAILURE(ActivateFeetech());
   Command(0.1, 1.2);
   wire->Reply(12, {0, 1});
@@ -431,8 +452,14 @@ TEST_F(BoardSystemTest, FailedReadDoesNotPublishAPartialSampleOrReplayCommands) 
   EXPECT_EQ(system.read(time, period), return_type::ERROR);
   EXPECT_DOUBLE_EQ(states[0]->get_optional().value(), kSts3215Ticks.ToRadians(1024));
   EXPECT_EQ(system.write(time, period), return_type::ERROR);
-  EXPECT_EQ(system.on_error(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(system.on_error(state), CallbackReturn::ERROR);
   EXPECT_EQ(wire.use_count(), 1);
+  wire->Identify(11);
+  wire->Identify(12);
+  Positions();
+  EXPECT_EQ(system.on_configure(state), CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_activate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(opens, 1);
 }
 
 }  // namespace

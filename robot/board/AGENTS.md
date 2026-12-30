@@ -73,7 +73,8 @@ fails before the first goal write. The first goal write uses the measured tick a
 itself energize the servo. Read back the goal and stationary position before
 explicit torque enable, then verify again if an enable write was needed. On
 failure after attempting the first goal write, the channel owns the single
-disable attempt for that servo. Return `ABORTED` if rollback is unconfirmed.
+disable attempt for that servo. Return `ABORTED` if rollback is unconfirmed
+or a failed hold read has retired the bus, including during preflight.
 Preflight failures leave the servo untouched. A register discrepancy
 can be detected only after the device responds. These checks bound the host
 command, while physical displacement depends on firmware, telemetry and load.

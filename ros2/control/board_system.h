@@ -50,7 +50,7 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   absl::Status ReadPositions();
   absl::Status WritePositions();
   void ClearCommands();
-  bool Disable();
+  void Disable();
   hardware_interface::CallbackReturn Release();
   hardware_interface::return_type Fault(const absl::Status& status);
 
@@ -60,7 +60,7 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   std::vector<Joint> joints_;
   std::size_t enabled_ = 0;
   bool faulted_ = false;
-  bool disable_failed_ = false;
+  bool restart_required_ = false;
 };
 
 }  // namespace ros2_control_adapter

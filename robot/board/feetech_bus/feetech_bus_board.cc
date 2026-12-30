@@ -145,7 +145,10 @@ class FeetechBusChannel : public BoardChannel {
   absl::StatusOr<std::vector<uint8_t>> ReadForEnableLocked(uint8_t address, uint8_t count) {
     if (!state_->exchange_fault.ok()) return state_->exchange_fault;
     auto data = ReadRegistersLocked(address, count);
-    if (!data.ok()) return state_->FailExchange(data.status());
+    if (!data.ok()) {
+      state_->FailExchange(data.status()).IgnoreError();
+      return absl::AbortedError(state_->exchange_fault.message());
+    }
     return data;
   }
 

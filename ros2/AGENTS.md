@@ -154,7 +154,11 @@ A partial batch or driver rejection faults the system before any target
 writes. A bus failure can still interrupt a batch after earlier writes.
 Faults inhibit further commands. The channel rolls back its own failed
 activation. The adapter disables successfully activated joints in reverse
-order. Unconfirmed rollback or disable blocks reuse of that instance.
+order. A failed physical position read, a failed hold exchange or an
+unconfirmed disable blocks reuse of that instance, even if cleanup releases
+the bus. Follow the [board recovery procedure](../robot/board/AGENTS.md#feetech-write-recovery)
+and restart the runtime. Identification failures before the first feedback
+read allow an explicit configure retry.
 Cleanup releases motors before the board
 without issuing idle targets or shutting down unrelated boards.
 

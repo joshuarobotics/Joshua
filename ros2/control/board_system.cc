@@ -129,14 +129,13 @@ absl::Status BoardSystem::Configure() {
 }
 
 CallbackReturn BoardSystem::on_configure(const rclcpp_lifecycle::State&) {
-  if (!board_config_ || board_ || disable_failed_) return CallbackReturn::ERROR;
+  if (!board_config_ || board_ || restart_required_) return CallbackReturn::ERROR;
   for (const auto& joint : joints_)
     if (!joint.state || !joint.command) return CallbackReturn::ERROR;
   auto status = Configure();
   if (!status.ok()) {
     RCLCPP_ERROR(get_logger(), "%s: %s", board_config_->name().c_str(), status.ToString().c_str());
-    Release();
-    return CallbackReturn::FAILURE;
+    return Release() == CallbackReturn::SUCCESS ? CallbackReturn::FAILURE : CallbackReturn::ERROR;
   }
   faulted_ = false;
   ClearCommands();
@@ -144,14 +143,14 @@ CallbackReturn BoardSystem::on_configure(const rclcpp_lifecycle::State&) {
 }
 
 CallbackReturn BoardSystem::on_activate(const rclcpp_lifecycle::State&) {
-  if (!board_ || faulted_ || enabled_ || disable_failed_) return CallbackReturn::ERROR;
+  if (!board_ || faulted_ || enabled_ || restart_required_) return CallbackReturn::ERROR;
   ClearCommands();
   for (auto& joint : joints_) {
     const auto result = board_config_->board_type() == robot::board::MOCK
                             ? joint.motor->SetTorque(1)
                             : joint.motor->EnableAtPresentPosition();
     if (!result.ok()) {
-      if (absl::IsAborted(result)) disable_failed_ = true;
+      if (absl::IsAborted(result)) restart_required_ = true;
       Fault(JointError(joint.key, result));
       return CallbackReturn::ERROR;
     }
@@ -168,13 +167,13 @@ void BoardSystem::ClearCommands() {
     if (joint.command) set_command(joint.command, std::numeric_limits<double>::quiet_NaN(), true);
 }
 
-bool BoardSystem::Disable() {
+void BoardSystem::Disable() {
   ClearCommands();
   while (enabled_) {
     auto& joint = joints_[--enabled_];
     auto status = joint.motor->SetTorque(0);
     if (!status.ok()) {
-      disable_failed_ = true;
+      restart_required_ = true;
       RCLCPP_ERROR(get_logger(),
                    "%s/%s disable unconfirmed: %s",
                    board_config_->name().c_str(),
@@ -182,23 +181,23 @@ bool BoardSystem::Disable() {
                    status.ToString().c_str());
     }
   }
-  return !disable_failed_;
 }
 
 CallbackReturn BoardSystem::on_deactivate(const rclcpp_lifecycle::State&) {
-  return Disable() ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
+  Disable();
+  return restart_required_ ? CallbackReturn::ERROR : CallbackReturn::SUCCESS;
 }
 
 CallbackReturn BoardSystem::Release() {
-  if (!board_) return disable_failed_ ? CallbackReturn::ERROR : CallbackReturn::SUCCESS;
-  const bool disabled = Disable();
+  if (!board_) return restart_required_ ? CallbackReturn::ERROR : CallbackReturn::SUCCESS;
+  Disable();
   for (auto& joint : joints_) joint.motor.reset();
   const auto status = BoardFactory::ReleaseExclusive(board_);
   board_.reset();
   if (!status.ok())
     RCLCPP_ERROR(
         get_logger(), "%s cleanup: %s", board_config_->name().c_str(), status.ToString().c_str());
-  return disabled && status.ok() ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
+  return !restart_required_ && status.ok() ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
 }
 
 CallbackReturn BoardSystem::on_cleanup(const rclcpp_lifecycle::State&) {
@@ -234,7 +233,10 @@ return_type BoardSystem::Fault(const absl::Status& status) {
 absl::Status BoardSystem::ReadPositions() {
   for (auto& joint : joints_) {
     const auto value = joint.motor->ReadPositionRadians();
-    if (!value.ok()) return JointError(joint.key, value.status());
+    if (!value.ok()) {
+      if (board_config_->board_type() != robot::board::MOCK) restart_required_ = true;
+      return JointError(joint.key, value.status());
+    }
     joint.position = *value;
   }
   for (const auto& joint : joints_) set_state(joint.state, joint.position, true);
@@ -242,7 +244,7 @@ absl::Status BoardSystem::ReadPositions() {
 }
 
 return_type BoardSystem::read(const rclcpp::Time&, const rclcpp::Duration&) {
-  if (!board_ || faulted_ || disable_failed_) return return_type::ERROR;
+  if (!board_ || faulted_ || restart_required_) return return_type::ERROR;
   const auto status = ReadPositions();
   return status.ok() ? return_type::OK : Fault(status);
 }
@@ -273,7 +275,7 @@ absl::Status BoardSystem::WritePositions() {
 }
 
 return_type BoardSystem::write(const rclcpp::Time&, const rclcpp::Duration&) {
-  if (!board_ || faulted_ || disable_failed_) return return_type::ERROR;
+  if (!board_ || faulted_ || restart_required_) return return_type::ERROR;
   if (!enabled_) return return_type::OK;
   const auto status = WritePositions();
   return status.ok() ? return_type::OK : Fault(status);
