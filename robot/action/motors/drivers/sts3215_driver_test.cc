@@ -6,7 +6,7 @@
 
 #include "absl/status/status.h"
 #include "gtest/gtest.h"
-#include "robot/action/motors/drivers/sts3215_units.h"
+#include "robot/action/motors/position_units.h"
 #include "robot/action/proto/action_packet.pb.h"
 #include "robot/board/interfaces/board_channel.h"
 
@@ -212,7 +212,7 @@ TEST(Sts3215DriverTest, AcceptsExactPositionEndpointsAndRejectsAdjacentOutsideVa
     command->set_position_encoding(encoding);
     for (double ticks : {504.0, 895.0}) {
       const double endpoint =
-          encoding == JointCommand::POSITION_SI ? Sts3215TicksToRadians(ticks) : ticks;
+          encoding == JointCommand::POSITION_SI ? kSts3215Ticks.ToRadians(ticks) : ticks;
       command->set_position(endpoint);
       ASSERT_TRUE(driver.SetAction(packet).ok()) << encoding << " " << ticks;
       EXPECT_EQ(channel->last_value_, ticks);

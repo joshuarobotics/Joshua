@@ -464,8 +464,8 @@ robot {
                     self.assertIn(
                         label,
                         {
-                            "//robot/action/motors/drivers:sts3215_units",
-                            "//robot/action/motors/drivers:sts3215_units.h",
+                            "//robot/action/motors:position_units",
+                            "//robot/action/motors:position_units.h",
                         },
                         "validator depends on action implementation",
                     )

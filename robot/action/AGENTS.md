@@ -22,10 +22,15 @@ stop. Normal disable releases the actuator and preserves an existing
 interlock. Only explicit recovery can acknowledge a completed stop. See the
 [ROS control lifecycle](../../ros2/AGENTS.md#shared-control-lifecycle).
 
+Use the [rotary position scales](motors/position_units.h) for conversions
+between radians and fixed angular units. The STS3215 command, feedback
+and validation paths use the same 4096 ticks per revolution. The stepper
+driver converts radians to degrees before applying the configured steps
+per degree and gear ratio. Device limits and gearing stay outside the scale.
+
 STS3215 position limits are inclusive. The driver compares a command to
 limits in the command's declared units before sending native ticks to the
-channel. Use the [shared conversion](motors/drivers/sts3215_units.h) for
-command limits and feedback so exact endpoints survive a radian round trip.
+channel so exact endpoints survive a radian round trip.
 Idle calibration can be outside the ordinary command range. Initialization
 and idle commands reject non-finite values and values outside the single-turn
 hardware range of 0–4095 ticks before sending a target.

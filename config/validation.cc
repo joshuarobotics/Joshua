@@ -12,7 +12,7 @@
 
 #include "absl/strings/str_cat.h"
 #include "re2/re2.h"
-#include "robot/action/motors/drivers/sts3215_units.h"
+#include "robot/action/motors/position_units.h"
 #include "robot/board/factory/board_resolver.h"
 #include "robot/board/feetech_bus/feetech_bus_config.h"
 #include "robot/board/joshua_wire/coordinator_policy.h"

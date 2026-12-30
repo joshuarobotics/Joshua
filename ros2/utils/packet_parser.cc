@@ -11,7 +11,7 @@
 
 #include "absl/strings/str_join.h"
 #include "rclcpp/rclcpp.hpp"
-#include "robot/action/motors/drivers/sts3215_units.h"
+#include "robot/action/motors/position_units.h"
 #include "ros2/logging.h"
 #include "ros2/utils/qos_setting.h"
 #include "ros2/utils/robot_time_conversion.h"
@@ -147,7 +147,7 @@ absl::Status EncodePosition(float value,
                             Message& message) {
   if constexpr (std::is_same_v<Message, sensor_msgs::msg::JointState>) {
     ABSL_ASSIGN_OR_RETURN(auto radians,
-                          CheckedNumber<double>(robot::action::Sts3215TicksToRadians(value)));
+                          CheckedNumber<double>(robot::action::kSts3215Ticks.ToRadians(value)));
     message.name = {name};
     message.position = {radians};
     ABSL_ASSIGN_OR_RETURN(message.header.stamp, ToRosTimestamp(timestamp));
