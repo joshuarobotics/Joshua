@@ -39,11 +39,12 @@ Board identity is distinct from transport peripherals and actuator drive hardwar
 
 ## Feetech write recovery
 
-Feetech channels require a servo ID from 1 through 253. Zero is unset in
-Joshua. Both configuration validation and board initialization reject invalid
-IDs before converting them to a wire address. The same checks reject
-`move_time_ms` above 65535 before opening the bus. The moving-time
-register holds an unsigned 16-bit millisecond count.
+Configuration validation and board initialization both call
+[`ValidateFeetechBusConfig`](feetech_bus/feetech_bus_config.cc) before
+creating a transport. Each bus requires at least one `SERVO_BUS_UART`
+channel. Channel indices and servo IDs must each be unique on the bus.
+Servo IDs range from 1 through 253. Zero is unset in Joshua.
+`move_time_ms` must fit the unsigned 16-bit millisecond register.
 
 At identification, read each servo's status-return level (register 8). Level 1
 writes must consume and validate the acknowledgment before releasing the bus.

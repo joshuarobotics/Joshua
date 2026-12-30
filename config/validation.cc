@@ -427,20 +427,26 @@ absl::Status ValidateJointControl(const Robot& robot,
       boards.emplace(board_name, board->board_type());
       if (!RE2::FullMatch(board_name, identifier))
         return absl::InvalidArgumentError("Invalid joint_control board_name: " + board_name);
-      std::set<uint32_t> indices;
-      for (const auto& channel : board->channels()) {
-        if (!indices.insert(channel.index()).second)
-          return absl::InvalidArgumentError("Duplicate channel index on board " + board_name);
-      }
       if (board->board_type() == robot::board::FEETECH_BUS) {
-        ABSL_RETURN_IF_ERROR(robot::board::ValidateFeetechBusConfig(*board));
         connections.push_back({"Control board " + board_name, std::nullopt, board->comm()});
-      } else if (board->board_type() != robot::board::MOCK || board->has_comm()) {
+      } else if (board->board_type() == robot::board::MOCK && !board->has_comm()) {
+        std::set<uint32_t> indices;
+        for (const auto& channel : board->channels()) {
+          if (!indices.insert(channel.index()).second)
+            return absl::InvalidArgumentError("Duplicate channel index on board " + board_name);
+        }
+      } else {
         return absl::InvalidArgumentError(
             "Joint control requires a Feetech bus or a mock without comm: " + board_name);
       }
     }
     ABSL_RETURN_IF_ERROR(ValidateControlJoint(robot, joint));
+  }
+  for (const auto& action : robot.actions().single_actions()) {
+    const auto& name = action.actuator().actuator_name();
+    if (names.count(name))
+      return absl::InvalidArgumentError(
+          "Joint " + name + " is declared in both joint_control and actions.single_actions");
   }
   for (const auto& device : devices) {
     for (const auto& ref : device.resources.board_channels) {
@@ -846,10 +852,8 @@ absl::Status ValidateConfig(const config::Config& config) {
     } else if (board.has_host_gpio_config()) {
       return absl::InvalidArgumentError("host_gpio_config requires HOST_GPIO");
     }
-    if (board.board_type() == robot::board::FEETECH_BUS) {
-      for (const auto& channel : board.channels())
-        ABSL_RETURN_IF_ERROR(robot::board::ValidateFeetechServoConfig(board, channel));
-    }
+    if (board.board_type() == robot::board::FEETECH_BUS)
+      ABSL_RETURN_IF_ERROR(robot::board::ValidateFeetechBusConfig(board));
     ABSL_RETURN_IF_ERROR(robot::board::ValidateWatchdogPolicy(board));
     if (board.has_joshua_wire_host_policy()) {
       if (board.comm().comm_type() != robot::comm::SERIAL ||

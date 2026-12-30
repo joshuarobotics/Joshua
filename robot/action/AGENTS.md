@@ -28,10 +28,12 @@ and validation paths use the same 4096 ticks per revolution. The stepper
 driver converts radians to degrees before applying the configured steps
 per degree and gear ratio. Device limits and gearing stay outside the scale.
 
-STS3215 position limits are inclusive. The driver compares a command to
-limits in the command's declared units before sending native ticks to the
-channel so exact endpoints survive a radian round trip.
-Idle calibration can be outside the ordinary command range. Initialization
+Stepper and STS3215 position limits are inclusive. Both drivers compare
+the original command with limits in its declared units before sending
+speed or position targets. This preserves exact endpoints and rejects
+adjacent out-of-range commands without a rounding tolerance.
+
+STS3215 idle calibration can be outside the ordinary command range. Initialization
 and idle commands reject non-finite values and values outside the single-turn
 hardware range of 0–4095 ticks before sending a target.
 

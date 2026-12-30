@@ -451,8 +451,11 @@ producers must convert normalized outputs before publishing.
 
 STS3215 idle calibration must be finite and in the hardware range of
 0–4095 ticks. It can fall outside the operational range. Omission retains
-zero ticks. Feetech `move_time_ms` must fit the unsigned 16-bit register
-(0–65535 ms). Both constraints are checked before opening a bus.
+zero ticks. Every declared Feetech board must pass the
+[full bus checks](../robot/board/AGENTS.md#feetech-write-recovery)
+offline, including unused channels. Use `SERIAL` with `MESSAGE` transport
+and the `CALLER_SIZED` adapter. Assign unique channel indices and servo
+IDs per bus and keep `move_time_ms` in 0–65535 ms.
 
 ### JoshuaWire host coordinator policy
 
@@ -497,8 +500,9 @@ for `BOARD_PUBSUB` is 9.
 The optional [`robot.joint_control`](proto/robot.proto) describes an ordered
 group of position actuators for offline mapping. Omitting it leaves existing
 presets and node assignments unchanged. Each entry reuses the actuator
-schema. Declare it once under `joint_control.joints` and keep it out of
-`actions.single_actions`. A legacy node or another board cannot share the
+schema. Each coordinated `actuator_name` must be unique across the group
+and absent from `actions.single_actions`, even on a different board.
+A legacy node or another board cannot share the
 mapped bus, even through a serial alias. Several joints can share one board.
 
 - `update_rate_hz` requests 1–1000 whole updates per second for the group.

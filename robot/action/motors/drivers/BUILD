@@ -51,6 +51,7 @@ cc_test(
     deps = [
         ":stepper_driver",
         "//config/proto:robot_cc_proto",
+        "//robot/action/motors:position_units",
         "//robot/action/proto:action_packet_cc_proto",
         "//robot/board/interfaces:board_interfaces",
         "@abseil-cpp//absl/status:status",

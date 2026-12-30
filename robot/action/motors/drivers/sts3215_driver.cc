@@ -88,11 +88,9 @@ absl::Status Sts3215Driver::SetAction(const robot::action::ActionPacket& action_
             (value != 0 && static_cast<float>(value) == 0))
           return absl::OutOfRangeError("STS3215 joint value exceeds native float range");
       }
-      const auto limit = [radians](double native) {
-        return radians ? kSts3215Ticks.ToRadians(native) : native;
-      };
-      if (command.has_position() && (command.position() < limit(operational_lower_limit_) ||
-                                     command.position() > limit(operational_upper_limit_)))
+      if (command.has_position() &&
+          !kSts3215Ticks.IsWithinLimits(
+              command.position(), operational_lower_limit_, operational_upper_limit_, radians))
         return absl::InvalidArgumentError("STS3215 position is outside operational limits");
       if ((command.has_velocity() && command.velocity() < 0) ||
           (command.has_effort() && command.effort() < 0))
