@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 cc_library(
     name = "scope_exit",
@@ -68,4 +69,16 @@ cc_library(
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
     ],
+)
+
+py_library(
+    name = "cycle_timing",
+    srcs = ["cycle_timing.py"],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "cycle_timing_test",
+    srcs = ["cycle_timing_test.py"],
+    deps = [":cycle_timing"],
 )

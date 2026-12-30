@@ -1,7 +1,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_pkg//pkg:deb.bzl", "pkg_deb")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//:system_ros2_rules.bzl", "ros2_cpp_binary")
 
 ros2_cpp_binary(
@@ -65,6 +65,7 @@ pkg_deb(
         "ros-jazzy-forward-command-controller (>= 4)",
         "ros-jazzy-forward-command-controller (<< 5)",
         "ros-jazzy-controller-manager-msgs",
+        "ros-jazzy-pal-statistics",
         "ros-jazzy-rclpy",
         "ros-jazzy-sensor-msgs",
         "ros-jazzy-std-msgs",
@@ -86,6 +87,13 @@ cc_binary(
         "@ros2_deps//:hardware_interface",
         "@ros2_deps//:rclcpp",
     ],
+)
+
+py_library(
+    name = "mock_timing",
+    testonly = True,
+    srcs = ["mock_timing.py"],
+    deps = ["//utils:cycle_timing"],
 )
 
 py_test(
@@ -110,7 +118,10 @@ py_test(
         ":ros2_control_pkg",
         "//launcher:joshua_main",
     ],
-    deps = ["//ros2/utils:ros_python_paths_py"],
+    deps = [
+        ":mock_timing",
+        "//ros2/utils:ros_python_paths_py",
+    ],
 )
 
 py_test(
@@ -126,6 +137,7 @@ py_test(
         ":installed_board_test",
         ":ros2_control_pkg",
     ],
+    deps = [":mock_timing"],
 )
 
 cc_library(
@@ -192,11 +204,9 @@ cc_library(
         ":mapping",
         "//config:config_utils",
         "//config:validation",
-        "//robot/action/factory:action_factory",
-        "//robot/action/interfaces:actuator_interface",
-        "//robot/board/factory:board_factory",
+        "//config/proto:config_cc_proto",
+        "//robot/action:position_group",
         "//robot/board/factory:board_resolver",
-        "//robot/board/interfaces:board_interfaces",
         "//utils:status_macros",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",

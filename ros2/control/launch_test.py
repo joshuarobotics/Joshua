@@ -1,3 +1,4 @@
+import io
 import json
 import math
 import os
@@ -8,8 +9,11 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import Mock
 
+from ros2.control.mock_timing import mock_timing_report
 from ros2.utils.ros_python_paths import setup_import_paths
 
 setup_import_paths()
@@ -18,15 +22,30 @@ import rclpy  # noqa: E402
 from controller_manager_msgs.srv import (  # noqa: E402
     ConfigureController,
     ListControllers,
+    ListHardwareComponents,
+    ListHardwareInterfaces,
     LoadController,
+    SetHardwareComponentState,
     SwitchController,
 )
+from diagnostic_msgs.msg import DiagnosticArray  # noqa: E402
+from lifecycle_msgs.msg import State  # noqa: E402
+from pal_statistics_msgs.msg import Statistics  # noqa: E402
 from rcl_interfaces.srv import SetParameters  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
+from rclpy.qos import qos_profile_sensor_data  # noqa: E402
 from sensor_msgs.msg import JointState  # noqa: E402
 from std_msgs.msg import Float64MultiArray  # noqa: E402
 
 ARM = Path("ros2/control/testdata/arm").absolute()
+
+
+def arm_at_target(states, wrist):
+    return (
+        bool(states)
+        and abs(states[-1].get("wrist", math.nan) - wrist) < 1e-6
+        and abs(states[-1].get("elbow", math.nan) - 1.25) < 1e-6
+    )
 
 
 class ControlLaunchTest(unittest.TestCase):
@@ -127,11 +146,7 @@ class ControlLaunchTest(unittest.TestCase):
         while time.monotonic() < deadline:
             commands.publish(Float64MultiArray(data=[wrist, 1.25]))
             rclpy.spin_once(self.node, timeout_sec=0.05)
-            if (
-                states
-                and abs(states[-1]["wrist"] - wrist) < 1e-6
-                and abs(states[-1]["elbow"] - 1.25) < 1e-6
-            ):
+            if arm_at_target(states, wrist):
                 break
         else:
             self.fail(self.log.read_text())
@@ -230,6 +245,270 @@ class ControlLaunchTest(unittest.TestCase):
                 strictness=SwitchController.Request.STRICT,
             ).ok
         )
+
+        self.assertTrue(
+            self.call(
+                SwitchController,
+                "switch_controller",
+                deactivate_controllers=["position_controller"],
+                activate_controllers=["extra"],
+                strictness=SwitchController.Request.STRICT,
+            ).ok,
+            self.log.read_text(),
+        )
+        overlap = self.call(
+            SwitchController,
+            "switch_controller",
+            deactivate_controllers=["extra"],
+            activate_controllers=["extra", "position_controller"],
+            strictness=SwitchController.Request.BEST_EFFORT,
+        )
+        self.assertFalse(overlap.ok)
+        self.assertIn("prepare command mode switch", overlap.message)
+        self.assertEqual(self.hardware_states(), {"joshua_board_1": "active"})
+        self.assertEqual(
+            self.claims(), {"wrist/position": True, "elbow/position": False}
+        )
+
+    def hardware_states(self):
+        components = self.call(
+            ListHardwareComponents, "list_hardware_components"
+        ).component
+        return {c.name: c.state.label for c in components}
+
+    def claims(self):
+        interfaces = self.call(
+            ListHardwareInterfaces, "list_hardware_interfaces"
+        ).command_interfaces
+        return {i.name: i.is_claimed for i in interfaces}
+
+    def start_two_boards(self):
+        preset = self.root / "two_boards.pbtxt"
+        preset.write_text(
+            ARM.with_suffix(".pbtxt")
+            .read_text()
+            .replace(
+                "channels { index: 2",
+                '} boards { name: "wrist_bus" board_type: MOCK channels { index: 2',
+            )
+            .replace('board_name: "arm_bus"', 'board_name: "wrist_bus"', 1)
+        )
+        states = self.observe_states()
+        commands = self.node.create_publisher(
+            Float64MultiArray, "/position_controller/commands", 1
+        )
+        self.start(preset=preset)
+        self.wait_for("Node startup checks completed")
+        self.assertEqual(
+            self.claims(), {"wrist/position": True, "elbow/position": True}
+        )
+        self.drive(commands, states, 0.5)
+        return commands, states
+
+    def check_boards_withdrawn(self):
+        deadline = time.monotonic() + 4
+        expected = {"joshua_board_1": "unconfigured", "joshua_board_2": "unconfigured"}
+        while time.monotonic() < deadline:
+            if self.hardware_states() == expected:
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.hardware_states(), expected, self.log.read_text())
+        self.assertEqual(
+            self.claims(), {"wrist/position": False, "elbow/position": False}
+        )
+        self.assertFalse(
+            self.call(
+                SwitchController,
+                "switch_controller",
+                activate_controllers=["position_controller"],
+                strictness=SwitchController.Request.STRICT,
+            ).ok
+        )
+
+        return expected
+
+    def test_removing_one_claimed_board_withdraws_the_other(self):
+        self.start_two_boards()
+        self.assertTrue(
+            self.call(
+                SetHardwareComponentState,
+                "set_hardware_component_state",
+                name="joshua_board_1",
+                target_state=State(id=State.PRIMARY_STATE_UNCONFIGURED),
+            ).ok,
+            self.log.read_text(),
+        )
+        self.check_boards_withdrawn()
+        self.assertEqual(
+            self.log.read_text().count("disarming after a controller peer fault"), 1
+        )
+
+    def test_one_board_fault_withdraws_both_boards_from_the_shared_controller(self):
+        commands, states = self.start_two_boards()
+        commands.publish(Float64MultiArray(data=[1e-100, 1.0]))
+        self.wait_for("exceeds native float range")
+        for board in self.check_boards_withdrawn():
+            self.assertTrue(
+                self.call(
+                    SetHardwareComponentState,
+                    "set_hardware_component_state",
+                    name=board,
+                    target_state=State(id=State.PRIMARY_STATE_ACTIVE),
+                ).ok,
+                self.log.read_text(),
+            )
+        self.assertEqual(
+            self.claims(), {"wrist/position": False, "elbow/position": False}
+        )
+        self.assertTrue(
+            self.call(
+                SwitchController,
+                "switch_controller",
+                activate_controllers=["joint_state_broadcaster", "position_controller"],
+                strictness=SwitchController.Request.STRICT,
+            ).ok,
+            self.log.read_text(),
+        )
+        self.drive(commands, states, 0.7)
+        self.assertEqual(
+            self.log.read_text().count("disarming after a controller peer fault"), 1
+        )
+
+    def print_timing(self, samples, diagnostics):
+        report = mock_timing_report(samples, diagnostics, self.log.read_text())
+        if report:
+            print("CTRL-05 " + json.dumps(report, sort_keys=True), flush=True)
+        return report
+
+    def wait_for_timing_startup(self):
+        try:
+            self.wait_for("Node startup checks completed")
+        except AssertionError:
+            self.print_timing({}, {})
+            raise
+
+    def test_timing_failure_before_startup_reports_the_first_cycle(self):
+        self.process = Mock()
+        self.process.poll.return_value = 1
+        self.log.write_text(
+            "joshua_board_1 mock cycle failed: cycle=1 interval_us=0.000 "
+            "duration_us=12500.000 rate_hz=100"
+        )
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaisesRegex(
+            AssertionError, "Missing Node startup checks completed"
+        ):
+            self.wait_for_timing_startup()
+        report = json.loads(output.getvalue().removeprefix("CTRL-05 "))
+        self.assertTrue(report["terminal_fault"])
+        self.assertEqual(report["missed_deadlines"], 1)
+        self.assertIsNone(report["absolute_start_jitter_us"])
+
+    def test_timing_without_update_rate_reports_missing_diagnostics(self):
+        report = mock_timing_report({2: (10000, 10)}, {}, "")
+        self.assertIn("update_rate", report["error"])
+        self.assertEqual(report["samples"], 1)
+        self.assertNotIn("missed_deadlines", report)
+
+    def test_timing_requires_both_joints_at_target(self):
+        self.assertTrue(arm_at_target([{"wrist": 0.5, "elbow": 1.25}], 0.5))
+        self.assertFalse(arm_at_target([{"wrist": 0.5, "elbow": math.pi / 4}], 0.5))
+        self.assertFalse(arm_at_target([{"wrist": math.nan, "elbow": 1.25}], 0.5))
+
+    def test_mock_cycle_timing(self):
+        states = self.observe_states()
+        diagnostics = {}
+        samples = {}
+
+        def diagnostic(msg):
+            for status in msg.status:
+                if status.name.startswith("controller_manager:"):
+                    diagnostics.update({kv.key: kv.value for kv in status.values})
+
+        def measure(msg):
+            if not arm_at_target(states, 0.5):
+                return
+            data = {s.name: s.value for s in msg.statistics}
+            board = "joshua_board_1."
+            cycle = data.get(board + "cycles", 0)
+            if cycle > 1 and len(samples) < 200:
+                samples[int(cycle)] = (
+                    data[board + "interval_us"],
+                    data[board + "duration_us"],
+                )
+
+        self.node.create_subscription(DiagnosticArray, "/diagnostics", diagnostic, 10)
+        self.node.create_subscription(
+            Statistics,
+            "/controller_manager/introspection_data/full",
+            measure,
+            qos_profile_sensor_data,
+        )
+        commands = self.node.create_publisher(
+            Float64MultiArray, "/position_controller/commands", 1
+        )
+        self.start()
+        self.wait_for_timing_startup()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if not arm_at_target(states, 0.5):
+                commands.publish(Float64MultiArray(data=[0.5, 1.25]))
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+            if len(samples) == 200 and "update_rate" in diagnostics:
+                break
+        report = self.print_timing(samples, diagnostics)
+        output = self.log.read_text()
+        self.assertIsNotNone(report, output)
+        self.assertNotIn("error", report, output)
+        self.assertFalse(report["terminal_fault"], output)
+        self.assertEqual(len(samples), 200, output)
+        self.assertEqual(len(report["manager"]), 5, output)
+        self.assertGreater(report["duration_us"]["max"], 0)
+
+    def test_controller_error_releases_claims_and_requires_explicit_restart(self):
+        states = self.observe_states()
+        commands = self.node.create_publisher(
+            Float64MultiArray, "/position_controller/commands", 1
+        )
+        self.start()
+        self.wait_for("Node startup checks completed")
+
+        self.drive(commands, states, 0.5)
+        commands.publish(Float64MultiArray(data=[0.1]))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            loaded = self.call(ListControllers, "list_controllers").controller
+            controller = next(c for c in loaded if c.name == "position_controller")
+            if controller.state == "inactive":
+                break
+            time.sleep(0.05)
+        else:
+            self.fail(self.log.read_text())
+
+        self.assertEqual(
+            self.claims(), {"wrist/position": False, "elbow/position": False}
+        )
+        states.clear()
+        deadline = time.monotonic() + 3
+        while len(states) < 20 and time.monotonic() < deadline:
+            commands.publish(Float64MultiArray(data=[0.3, 1.2]))
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        self.assertGreaterEqual(len(states), 20, self.log.read_text())
+        for state in states:
+            self.assertAlmostEqual(state["wrist"], 0.5)
+        self.assertTrue(
+            self.call(
+                SwitchController,
+                "switch_controller",
+                activate_controllers=["position_controller"],
+                strictness=SwitchController.Request.STRICT,
+            ).ok,
+            self.log.read_text(),
+        )
+        self.assertEqual(
+            self.claims(), {"wrist/position": True, "elbow/position": True}
+        )
+        self.drive(commands, states, 0.7)
 
     def test_manager_exit_fails_the_graph(self):
         self.start()

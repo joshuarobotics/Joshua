@@ -1,14 +1,16 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
-#include "config/validation.h"
+#include "config/proto/config.pb.h"
 #include "hardware_interface/system_interface.hpp"
-#include "robot/action/interfaces/actuator_interface.h"
-#include "robot/board/interfaces/board_interface.h"
+#include "robot/action/position_group.h"
 
 namespace ros2_control_adapter {
 
@@ -28,39 +30,51 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   hardware_interface::CallbackReturn on_cleanup(const rclcpp_lifecycle::State&) override;
   hardware_interface::CallbackReturn on_shutdown(const rclcpp_lifecycle::State&) override;
   hardware_interface::CallbackReturn on_error(const rclcpp_lifecycle::State&) override;
+  hardware_interface::return_type prepare_command_mode_switch(
+      const std::vector<std::string>& start, const std::vector<std::string>& stop) override;
   hardware_interface::return_type perform_command_mode_switch(
       const std::vector<std::string>& start, const std::vector<std::string>& stop) override;
   hardware_interface::return_type read(const rclcpp::Time&, const rclcpp::Duration&) override;
   hardware_interface::return_type write(const rclcpp::Time&, const rclcpp::Duration&) override;
 
  private:
+  struct ControlSession;
+
   struct Joint {
-    config::ResolvedControlJoint binding;
     std::string key;
     hardware_interface::StateInterface::SharedPtr state;
     hardware_interface::CommandInterface::SharedPtr command;
-    std::unique_ptr<robot::action::ActuatorInterface> motor;
-    robot::action::ActionPacket target;
-    double position = 0;
-    double initial_position = 0;
+    bool claimed = false;
+    bool starting = false;
+    unsigned stop_writes_remaining = 0;
+    bool awaiting_release = false;
   };
 
   absl::Status Initialize();
-  absl::Status Configure();
-  absl::Status ReadPositions();
-  absl::Status WritePositions();
+  void PublishPositions();
   void ClearCommands();
-  void Disable();
+  void ResetClaims();
+  bool Check(const absl::Status& status);
+  bool CheckSession();
+  bool CanStart(const std::vector<std::string>& stop) const;
+  absl::Status CheckStopCompletion();
+  hardware_interface::return_type FinishCycle(const absl::Status& status);
   hardware_interface::CallbackReturn Release();
-  hardware_interface::return_type Fault(const absl::Status& status);
 
+  std::mutex session_mutex_;
+  std::shared_ptr<ControlSession> session_;
+  std::optional<std::size_t> prepared_start_;
   config::Config config_;
-  const robot::board::Board* board_config_ = nullptr;
-  std::shared_ptr<robot::board::BoardInterface> board_;
+  std::unique_ptr<robot::action::PositionGroup> group_;
   std::vector<Joint> joints_;
-  std::size_t enabled_ = 0;
-  bool faulted_ = false;
-  bool restart_required_ = false;
+  std::vector<double> targets_;
+  bool active_ = false;
+  bool profile_mock_ = false;
+  std::chrono::steady_clock::time_point read_start_;
+  std::optional<double> pending_interval_us_;
+  double interval_us_ = 0;
+  double duration_us_ = 0;
+  double cycles_ = 0;
 };
 
 }  // namespace ros2_control_adapter

@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from ros2.control.mock_timing import mock_timing_report
+
 REQUIRED = {
     "ros-jazzy-ros2-control (>= 4)",
     "ros-jazzy-ros2-control (<< 5)",
@@ -17,6 +19,7 @@ REQUIRED = {
     "ros-jazzy-forward-command-controller (>= 4)",
     "ros-jazzy-forward-command-controller (<< 5)",
     "ros-jazzy-controller-manager-msgs",
+    "ros-jazzy-pal-statistics",
     "ros-jazzy-rclpy",
     "ros-jazzy-sensor-msgs",
     "ros-jazzy-std-msgs",
@@ -44,9 +47,30 @@ class PackageMetadataTest(unittest.TestCase):
                 str(root / "opt/ros/jazzy") + ":" + env["AMENT_PREFIX_PATH"]
             )
             env["JOSHUA_CONTROL_CONFIG"] = str(preset)
-            subprocess.run(
-                [Path(sys.argv[2]).absolute()], cwd=output, env=env, check=True
-            )
+            for index, fault in enumerate(
+                ("partial", "overdue", "abandoned_stop", "deactivate_during_stop")
+            ):
+                result = subprocess.run(
+                    [Path(sys.argv[2]).absolute(), f"--gtest_filter=*/{index}"],
+                    cwd=output,
+                    env=env,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn("mock cycle failed", result.stdout)
+                if fault in ("abandoned_stop", "deactivate_during_stop"):
+                    self.assertIn("Controller stop did not complete", result.stdout)
+                samples = {} if fault == "overdue" else {1: (10000, 10)}
+                report = mock_timing_report(samples, {}, result.stdout)
+                self.assertTrue(report["terminal_fault"])
+                self.assertEqual(report["samples"], len(samples) + 1)
+                self.assertEqual(report["missing_samples"], 0)
+                if fault == "overdue":
+                    self.assertIsNone(report["absolute_start_jitter_us"])
+                    self.assertEqual(report["missed_deadlines"], 1)
+                    self.assertGreaterEqual(report["duration_us"]["max"], 10000)
 
     def test_deb_requires_supported_major_versions(self):
         depends = subprocess.check_output(

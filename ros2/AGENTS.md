@@ -139,32 +139,138 @@ its preset at initialization and checks the board owner, ordered joints,
 channels, limits and position interfaces against the description before I/O.
 Only synchronous, Joshua-owned boards are supported.
 
-Configure opens one [exclusive board session](../robot/board/AGENTS.md#selection-and-channel-contract)
-and uses [ActionFactory](../robot/action/AGENTS.md#architecture-contract) to
-create motors on its channels. Activation on a physical board always requires
-measured-position enable, independent of the legacy torque-enable option.
-STS3215 requires `move_speed` in 1–32767. Readback publishes a complete board
-sample in radians. The mock initializes from the generated state values.
+Configure opens a [Joshua position group](../robot/action/AGENTS.md#coordinated-position-control)
+and publishes a complete board sample in radians. The mock initializes from
+the generated state values. Hardware activation permits feedback. Only a
+command mode switch covering all position interfaces on the active board
+arms the group. The standard Controller Manager performs this switch.
+Direct Resource Manager clients must claim the handles and prepare each
+start before performing it. Both calls must specify the same set of local
+starts within one activation. Keep hardware lifecycle changes outside
+the entire prepare/perform sequence. Perform the stop before returning a
+command handle. Returning the loan alone leaves the adapter unaware of
+the release and a staged target can still be sent.
 
-Supply one fresh position per joint on the board for each command batch.
-Activation, deactivation and a switch of any interface on the board clear
-the entire pending batch.
-A write consumes the batch once. All unset (NaN) values send no new target.
-A partial batch or driver rejection faults the system before any target
-writes. A bus failure can still interrupt a batch after earlier writes.
-Faults inhibit further commands. The channel rolls back its own failed
-activation. The adapter disables successfully activated joints in reverse
-order. A failed physical position read, a failed hold exchange or an
-unconfirmed disable blocks reuse of that instance, even if cleanup releases
-the bus. Follow the [board recovery procedure](../robot/board/AGENTS.md#feetech-write-recovery)
-and restart the runtime. Identification failures before the first feedback
-read allow an explicit configure retry.
-Cleanup releases motors before the board
-without issuing idle targets or shutting down unrelated boards.
+Two starts for the same interface are rejected before arming, including
+in a best-effort switch. A restart can stop and
+start the same interface once. A physical STS3215 uses measured hold with
+`move_speed` in 1–32767 regardless of the legacy torque-enable option.
 
-Run `./scripts/ros2_control_package_test.sh` for the parser, fake bus and
-packaged Resource Manager tests. These synchronous calls provide no
-deadline, watchdog or physical stop guarantee.
+A switch on any of the board's joints clears the entire pending batch.
+A stop that releases a claim disarms the group, including on controller
+update failure with the generated controller.
+Check actual ownership with `list_hardware_interfaces`. After a controller
+error, `list_controllers` can still list old claims. To resume, explicitly
+start the controller and supply a fresh batch. All unset (NaN) values
+send no new target. A partial batch, stale read or driver rejection
+returns a hardware error. The group owns the deadline, stop attempts
+and fault latch. The adapter reports the affected board, clears pending
+commands and releases the session on lifecycle error. Follow the
+[group recovery rules](../robot/action/AGENTS.md#coordinated-position-control).
+A hardware restart requires a new controller switch.
+
+The generated configuration has no fallback controllers. Avoid custom
+fallback chains on Joshua boards. If a fallback switch is rejected,
+Jazzy can return all command handles without delivering the stop to the
+adapter, leaving the group armed even when no controller holds a claim.
+
+For planned shutdown, stop the controller through Controller Manager
+before terminating the process. Jazzy 4.50 can release controller handles
+before hardware shutdown without a stop switch. A batch staged by the
+last update can still reach the board during that interval.
+
+Controller Manager can perform a mode switch on a service thread during
+a read or write. Each adapter serializes these callbacks with activation,
+deactivation and cleanup under its own mutex. A switch can wait for
+synchronous I/O, and measured enable can delay the next cycle.
+Jazzy can skip a stopping controller's update before performing the
+switch. One complete batch can finish during stop preparation, even
+when the controller stages its command just after preparation. On the
+first write or the write immediately after that complete batch, the
+adapter discards a partial batch and disarms if every missing command
+belongs to a stopping interface. An empty write ends this allowance.
+The switch must release the missing joints before the next write or
+hardware deactivation. Switching other joints cannot satisfy that
+requirement or rearm the group. If the stop remains incomplete,
+the adapter latches the failure in the position group. A deactivation
+request at that point returns `FAILURE` so the next read or write can
+report the fault and Resource Manager can withdraw the interfaces.
+Releasing and reclaiming interfaces or cycling hardware activation
+cannot clear it. Clean up the session, reconfigure,
+activate, then explicitly switch the controller and send a fresh command.
+A timed-out request cannot excuse later partial batches.
+
+The generated position controller spans all coordinated boards in the
+process's single `JOSHUA_CONTROL_CONFIG`. Jazzy can withdraw a failed
+board's interfaces before the controller releases its other claims,
+skipping the remaining stop callbacks. Multi-board adapters therefore
+share a fault flag and number their preparations in callback order.
+Jazzy 4.50 visits participating systems in the same order for prepare
+and perform. It can abandon preparation without a cancellation callback.
+When a start runs, any earlier start still pending was skipped and expires.
+Taking that unclaimed board offline leaves an independent controller
+running. A withdrawal during preparation invalidates the pending switch.
+Attempting a stale start, withdrawing a board still due to start after a
+peer has started, or withdrawing a claimed board sets the fault flag. Stop the
+controller before planned maintenance. An inactive board rejects starts
+during preparation. A peer checks the flag on the next read, write or
+mode switch, clears commands, attempts disable and returns an error to
+Resource Manager.
+
+Each position group validates only its own board's batch. The first board
+can send a valid target before a second board rejects an invalid target
+in the same cycle. The shared flag propagates the failure on subsequent
+callbacks. It provides no atomic execution across boards and cannot recall
+completed or in-flight writes. Reconfigure the affected boards before
+restarting the controllers. A new session never clears an old session's
+fault. The adapter uses this flag because Jazzy 4.50's hardware group
+can repeatedly report the same error after all boards are unconfigured.
+
+Run `./scripts/ros2_control_package_test.sh` for the parser, fake bus,
+packaged Resource Manager and Controller Manager tests. These exercise
+software decisions. No synchronous call guarantees a physical stop.
+
+## Mock timing report
+
+Run the packaged two-joint mock with a held position command and print
+the `CTRL-05` JSON report from the launch test:
+
+```bash
+docker compose run --rm build-control-u24-x86 bazel test \
+  --config=u24 --config=x86-base \
+  --@rules_python//python/config_settings:python_version=3.12 \
+  --jobs=2 --local_test_jobs=1 --nocache_test_results --test_output=all \
+  //ros2/control:launch_test
+```
+
+[The test](control/launch_test.py) records 200 distinct cycles while both
+mock joints report their target positions. Controller Manager supplies
+the rate and phase summaries on `/diagnostics`. Those summaries have their own sampling
+window. If samples arrive without a rate or terminal fault record, the
+test reports the sample count and missing rate before failing.
+On mock boards, three scalars on the existing
+`/controller_manager/introspection_data/full` stream supply cycle count,
+read start interval and read entry to write completion duration. They use
+`std::chrono::steady_clock` for local profiling across clock jumps and
+pauses. Duration includes controller updates between the callbacks and
+excludes the manager's surrounding work. Missing telemetry is reported
+separately. A failing mock read or write logs its final cycle because
+Resource Manager can remove the interfaces before the next introspection
+publication. [The report](control/mock_timing.py) merges this record by
+cycle number and prints the partial results before the test fails, even
+if the launcher has not reported successful startup.
+Only the first write following a read completes a sample. A failure on
+the first read or write contributes duration and deadline counts even
+when there is no earlier read to measure jitter against. The jitter
+summary is null if no interval is available.
+No samples are buffered or sorted by the plugin.
+
+[The shared calculation](../utils/cycle_timing.py) reports microseconds,
+nearest-rank p99, maximum and mean. Absolute start jitter is the absolute
+difference between the measured read start interval and the nominal
+period. A cycle taking at least one period misses its deadline. Skipped
+periods count additional whole periods between starts. No performance
+threshold or device timing guarantee follows from this mock run.
 
 ## Launch coordinated joint control
 
@@ -222,11 +328,13 @@ device acquired the data or monitor feedback after the helper exits.
 Send `std_msgs/msg/Float64MultiArray` positions in radians to
 `/position_controller/commands` in preset order. The mock order is wrist,
 then elbow. Keep one joint state broadcaster in the domain.
-The forward controller can repeat a target while active.
-This startup check provides no command timeout.
+The forward controller can repeat a target while active, including after
+it drops a non-finite input. Its unstamped input provides no publisher
+timeout. The group checks feedback age at the board boundary and cannot
+infer publisher freshness from target values.
 
-The mock is the tested configuration. A physical preset can enable torque
-during hardware activation, before the first broadcast. Follow the
+The mock is the tested configuration. Starting the position controller
+can enable torque on a physical board. Follow the
 [hardware rules](../AGENTS.md#hardware-safety--read-this-first). The offline
 vendor test double has no runtime binding here.
 
