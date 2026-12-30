@@ -11,7 +11,7 @@
 # Run:
 #   docker run -it --rm --privileged -v $(pwd):/workspace joshua:u24-jazzy
 
-FROM ubuntu:24.04
+FROM ubuntu:24.04 AS base
 
 # Target architecture (set automatically by docker buildx)
 ARG TARGETARCH
@@ -174,3 +174,11 @@ ENTRYPOINT ["/usr/local/bin/joshua-entrypoint.sh"]
 
 # Default command
 CMD ["/bin/bash"]
+
+FROM base AS ros2-control
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-${ROS_DISTRO}-ros2-control=4.* \
+    ros-${ROS_DISTRO}-pluginlib=5.* \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM base AS development

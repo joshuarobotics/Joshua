@@ -82,7 +82,7 @@ services:
   # Note: Use profile 'u24' to build this service
   joshua-u24:
     <<: *nvidia-gpu
-    build:
+    build: &jazzy-x86
       context: .
       dockerfile: dockerfiles/Dockerfile.ubuntu24
       platforms:
@@ -126,8 +126,8 @@ services:
         Rebuild your image first: docker compose build joshua-u22
         If this persists after a rebuild, the image ROS install or entrypoint is broken." >&2;
         exit 1; fi;
-        tests=$$(bazel query 'kind(".*_test rule", //...)');
-        if [[ -z "$$tests" ]]; then echo 'No Bazel test targets found.'; exit 0; fi;
+        tests=$$(bazel query 'kind(".*_test rule", //...) except filter("^//ros2/control[/:]", //...)') || exit 1;
+        if [[ -z "$$tests" ]]; then echo 'No core Bazel tests found.' >&2; exit 1; fi;
         bazel test --config=u22 --config=x86-base
         --@rules_python//python/config_settings:python_version=3.10 $$tests
     profiles: [tasks]
@@ -149,8 +149,8 @@ services:
         Rebuild your image first: docker compose build joshua-u24
         If this persists after a rebuild, the image ROS install or entrypoint is broken." >&2;
         exit 1; fi;
-        tests=$$(bazel query 'kind(".*_test rule", //...)');
-        if [[ -z "$$tests" ]]; then echo 'No Bazel test targets found.'; exit 0; fi;
+        tests=$$(bazel query 'kind(".*_test rule", //...) except filter("^//ros2/control[/:]", //...)') || exit 1;
+        if [[ -z "$$tests" ]]; then echo 'No core Bazel tests found.' >&2; exit 1; fi;
         bazel test --config=u24 --config=x86-base
         --@rules_python//python/config_settings:python_version=3.12 $$tests
     profiles: [tasks]
@@ -227,7 +227,7 @@ services:
         reservations:
           devices: !reset []
     container_name: joshua-build-u24-x86
-    command:
+    command: &build-u24-x86
       - /workspace/scripts/container_build.sh
       - u24
       - x86
@@ -235,6 +235,17 @@ services:
       - --config=u24
       - --config=x86-base
       - --@rules_python//python/config_settings:python_version=3.12
+    profiles: [tasks]
+
+  build-control-u24-x86:
+    build:
+      <<: *jazzy-x86
+      target: ros2-control
+    image: joshua:u24-jazzy-control
+    command: *build-u24-x86
+    volumes:
+      - .:/workspace
+      - bazel-cache-u24:/root/.cache/bazel
     profiles: [tasks]
 
   # ============================================
@@ -313,7 +324,7 @@ services:
   # qemu available); Jetson devices may need their own runtime overlay.
   joshua-u24-arm64:
     <<: *nvidia-gpu
-    build:
+    build: &jazzy-arm64
       context: .
       dockerfile: dockerfiles/Dockerfile.ubuntu24
       platforms:
@@ -362,7 +373,7 @@ services:
         reservations:
           devices: !reset []
     container_name: joshua-build-u24-arm64
-    command:
+    command: &build-u24-arm64
       - /workspace/scripts/container_build.sh
       - u24
       - arm64
@@ -370,6 +381,17 @@ services:
       - --config=u24
       - --config=arm64-base
       - --@rules_python//python/config_settings:python_version=3.12
+    profiles: [tasks]
+
+  build-control-u24-arm64:
+    build:
+      <<: *jazzy-arm64
+      target: ros2-control
+    image: joshua:u24-jazzy-control-arm64
+    command: *build-u24-arm64
+    volumes:
+      - .:/workspace
+      - bazel-cache-u24-arm64:/root/.cache/bazel
     profiles: [tasks]
 
 volumes:

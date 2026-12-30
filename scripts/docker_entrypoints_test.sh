@@ -11,6 +11,8 @@ required_services=(
   build-u22-arm64
   build-u24-x86
   build-u24-arm64
+  build-control-u24-x86
+  build-control-u24-arm64
 )
 
 docker compose \
@@ -40,7 +42,8 @@ for service in joshua-u22 joshua-u24 joshua-u22-arm64 joshua-u24-arm64 run-u22 r
   fi
 done
 
-for service in test-u22 test-u24 build-u22-x86 build-u24-x86 build-u22-arm64 build-u24-arm64; do
+for service in test-u22 test-u24 build-u22-x86 build-u24-x86 build-u22-arm64 build-u24-arm64 \
+  build-control-u24-x86 build-control-u24-arm64; do
   cpu_service=$("${default_compose[@]}" config "${service}" | sed '/^x-/,$d')
   if grep -q 'driver: nvidia' <<<"${cpu_service}"; then
     echo "CPU-only Compose service ${service} unexpectedly reserves an NVIDIA GPU." >&2
@@ -111,6 +114,30 @@ compose = json.loads(subprocess.check_output(
     ["docker", "compose", "--profile", "tasks", "config", "--format", "json"],
     text=True,
 ))
+for arch in ("x86", "arm64"):
+    core = compose["services"][f"build-u24-{arch}"]
+    control = compose["services"][f"build-control-u24-{arch}"]
+    assert core["build"].get("target") != "ros2-control"
+    assert control["build"]["target"] == "ros2-control"
+    assert control["image"] != core["image"]
+    assert control["command"] == core["command"]
+    assert not control.get("privileged") and not control.get("devices")
+    assert {v["target"] for v in control["volumes"]} == {"/workspace", "/root/.cache/bazel"}
+
+for service in ("test-u22", "test-u24"):
+    command = compose["services"][service]["command"][2].replace("$$", "$")
+    for tests, status in (("", 0), ("//core:partial_test", 1), ("//core:unit_test", 0)):
+        stub = f'bazel() {{ if [[ $1 == query ]]; then echo "{tests}"; return {status}; else echo "$@"; fi; }}; '
+        result = subprocess.run(
+            ["bash", "-c", stub + command], env=dict(os.environ, AMENT_PREFIX_PATH="/test/ros"),
+            capture_output=True, text=True, timeout=10,
+        )
+        if tests and status == 0:
+            assert result.returncode == 0, (service, result)
+            assert result.stdout.split()[-1] == tests, (service, result)
+        else:
+            assert result.returncode != 0 and not result.stdout, (service, result)
+
 for service in ("run-u22", "run-u24"):
     # `config` re-escapes dollars for reusable Compose output.
     command = compose["services"][service]["command"][2].replace("$$", "$")
@@ -200,7 +227,7 @@ if ! grep -Fxq 'dist/' .dockerignore; then
 fi
 
 required_python_packages=$(
-  find . -type f \( -name 'BUILD' -o -name 'BUILD.*' \) \
+  find . -path ./.cache -prune -o -type f \( -name 'BUILD' -o -name 'BUILD.*' \) \
     -exec grep -hoE '(^|[^[:alnum:]_])requirement\("[^"]+"\)' {} + \
     | sed -E 's/^.*requirement\("([^"]+)"\)$/\1/' \
     | sort -u

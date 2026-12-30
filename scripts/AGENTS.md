@@ -122,6 +122,55 @@ TARGET=//launcher:joshua_main_pkg docker compose run --rm build-u22-x86
 TARGET=//launcher:joshua_main_pkg docker compose run --rm build-u24-arm64
 ```
 
+## Jazzy control package
+
+The default Humble and Jazzy images build and test Joshua without
+`ros2_control`. The `test-u22` and `test-u24` tasks exclude tests under
+`//ros2/control/...` and fail if core test discovery fails or returns no tests.
+CI runs the [dependency check](ros2_control_boundary_test.sh)
+in each image. Reproduce it with
+`docker compose run --rm test-u24 ./scripts/ros2_control_boundary_test.sh`
+or substitute `test-u22`. The check rejects an installed control stack and
+explicit and implicit Bazel dependencies from outside the adapter into its
+subtree or control libraries. It also rejects direct and transitive Starlark
+loads from the adapter. The temporary fixture covers an adapter file selected
+by a rule's default attribute, a forbidden load and explicit dependencies on
+an adapter target, source file and both libraries.
+
+Build and test the [optional ros2_control package](../ros2/AGENTS.md#jazzy-ros2_control-plugin-discovery)
+from the repository root. On Ubuntu 24.04 x86-64, use
+
+```bash
+docker compose build build-control-u24-x86
+./scripts/ros2_control_package_test.sh
+```
+
+For ARM64, use a native ARM64 host or Docker with ARM64 emulation enabled.
+
+```bash
+docker compose build build-control-u24-arm64
+./scripts/ros2_control_package_test.sh arm64
+```
+
+The [test](ros2_control_package_test.sh) runs `bazel test //ros2/control/...`
+through the matching Compose build service with the Jazzy, CPU and Python
+settings used for the package. This checks the version bounds in the Debian
+`Depends` field even when the image already contains the ROS libraries.
+The same service builds `//ros2/control:ros2_control_pkg`. The script installs
+`dist/u24/<x86|arm64>/joshua-ros2-control.deb` into a fresh container from
+the same image with networking disabled and no host device mounts. Expect
+`joshua-ros2-control-smoke` to print the loaded mock library, then exit 1
+with a setup hint when the test supplies an ament index without the plugin.
+The test succeeds only when both checks pass. It provides no physical or
+control-loop evidence.
+
+To build just the artifact, run
+`TARGET=//ros2/control:ros2_control_pkg docker compose run --rm build-control-u24-x86`
+or substitute `build-control-u24-arm64`. The Debian package uses the project
+`VERSION` and declares ROS dependencies for apt. Install it in a matching
+Noble environment with the ROS 2 apt repository configured. Source
+`/opt/ros/jazzy/setup.bash` before running `joshua-ros2-control-smoke`.
+
 ## Development Helpers
 
 The container entrypoint ([docker/entrypoint.sh](../docker/entrypoint.sh), baked into the images) sources the ROS2 environment for every container command, creates mock serial ports when `ENABLE_MOCK_SERIAL_PORTS=true`, then starts the requested command or shell.
