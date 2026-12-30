@@ -106,11 +106,27 @@ TEST_F(MappingTest, ProducesRepeatableSharedSystemAndOrderedControllerParameters
             (std::vector<std::string>{"wrist", "elbow"}));
 }
 
+TEST_F(MappingTest, LabelChangesLeaveExplicitModelBindingsAndArtifactsIntact) {
+  const auto initial = MapJointControl(cfg, model);
+  ASSERT_TRUE(initial.ok()) << initial.status();
+  auto& control = *cfg.mutable_robot()->mutable_joint_control();
+  control.mutable_joints(0)->set_actuator_name("Left / 手首's #2");
+  const auto renamed = MapJointControl(cfg, model);
+  ASSERT_TRUE(renamed.ok()) << renamed.status();
+  EXPECT_EQ(renamed->urdf, initial->urdf);
+  EXPECT_EQ(renamed->controllers_yaml, initial->controllers_yaml);
+  control.mutable_joints(0)->set_model_joint_name("elbow");
+  EXPECT_FALSE(MapJointControl(cfg, model).ok());
+  control.mutable_joints(0)->set_actuator_name("wrist");
+  control.mutable_joints(0)->set_model_joint_name("missing");
+  EXPECT_FALSE(MapJointControl(cfg, model).ok());
+}
+
 TEST_F(MappingTest, PreservesJointNamesInUrdfAndRosParameters) {
   const std::string wrist = "1/手首's <grip> & \"roll\"";
   const std::string elbow = "x', 'extra: [one] #2";
   auto& control = *cfg.mutable_robot()->mutable_joint_control();
-  control.mutable_joints(0)->set_actuator_name(wrist);
+  control.mutable_joints(0)->set_model_joint_name(wrist);
   control.mutable_joints(1)->set_actuator_name(elbow);
   model.replace(model.find("wrist"), 5, "1/手首's &lt;grip&gt; &amp; &quot;roll&quot;");
   model.replace(model.find("elbow"), 5, elbow);

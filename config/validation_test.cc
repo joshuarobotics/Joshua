@@ -54,6 +54,7 @@ Config ControlledArm() {
   auto* control = robot.mutable_joint_control();
   control->set_update_rate_hz(100);
   auto* joint = control->add_joints();
+  joint->set_id(101);
   joint->set_actuator_name("elbow");
   joint->set_board_name("bus");
   joint->set_channel(1);
@@ -106,6 +107,38 @@ TEST(ValidationTest, MappingPreservesExactJointAndBoardNames) {
   EXPECT_FALSE(ValidateConfig(cfg).ok());
 }
 
+TEST(ValidationTest, CoordinatedIdentitySurvivesDisplayRenameAndRequiresAnExactModelBinding) {
+  auto cfg = ControlledArm();
+  auto& joint = *cfg.mutable_robot()->mutable_joint_control()->mutable_joints(0);
+  joint.clear_id();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  joint.set_id(UINT64_MAX);
+  joint.set_model_joint_name("elbow");
+  PhysicalLayout model;
+  auto* link = model.add_links();
+  link->set_name("elbow");
+  link->set_joint_type(KinematicLink::REVOLUTE);
+  link->set_upper_limit(4);
+  for (const auto* label : {"Left Elbow (Motor #1)", "2 / 左 肘"}) {
+    joint.set_actuator_name(label);
+    const auto mapping = ValidateAndResolveJointMapping(cfg, model);
+    ASSERT_TRUE(mapping.ok()) << mapping.status();
+    const auto& resolved = mapping->joints.at(mapping->joint_index_by_id.at(UINT64_MAX));
+    EXPECT_EQ(resolved.actuator.actuator_name(), label);
+    EXPECT_EQ(ModelJointName(resolved.actuator), "elbow");
+    EXPECT_EQ(resolved.channel.index(), 1u);
+    const auto limits = ValidateAndResolveJointLimits(cfg, model);
+    ASSERT_TRUE(limits.ok()) << limits.status();
+    EXPECT_EQ(limits->count("elbow"), 1u);
+    EXPECT_EQ(limits->count(label), 0u);
+  }
+  joint.set_actuator_name("elbow");
+  joint.set_model_joint_name("Elbow");
+  EXPECT_FALSE(ValidateAndResolveJointMapping(cfg, model).ok());
+  joint.clear_model_joint_name();
+  EXPECT_TRUE(ValidateAndResolveJointMapping(cfg, model).ok());
+}
+
 TEST(ValidationTest, RejectsAmbiguousJointAndBoardNames) {
   for (const auto& name : std::vector<std::string>{"",
                                                    " ",
@@ -126,6 +159,9 @@ TEST(ValidationTest, RejectsAmbiguousJointAndBoardNames) {
     joint->set_actuator_name(name);
     EXPECT_FALSE(ValidateConfig(cfg).ok());
     joint->set_actuator_name("elbow");
+    joint->set_model_joint_name(name);
+    EXPECT_FALSE(ValidateConfig(cfg).ok());
+    joint->clear_model_joint_name();
     robot->mutable_boards(0)->set_name(name);
     joint->set_board_name(name);
     EXPECT_FALSE(ValidateConfig(cfg).ok());
@@ -149,12 +185,14 @@ TEST(ValidationTest, ResolvesOwnedBindingsInCommandOrderAcrossSharedAndVendorBoa
   control.add_vendor_boards("external");
   auto* wrist = control.add_joints();
   *wrist = control.joints(0);
+  wrist->set_id(42);
   wrist->set_actuator_name("wrist");
   wrist->set_board_name("external");
   wrist->set_channel(23);
   wrist->set_operational_lower_limit(512);
   auto* shoulder = control.add_joints();
   *shoulder = control.joints(0);
+  shoulder->set_id(307);
   shoulder->set_actuator_name("shoulder");
   shoulder->set_channel(23);
   PhysicalLayout model;
@@ -167,6 +205,13 @@ TEST(ValidationTest, ResolvesOwnedBindingsInCommandOrderAcrossSharedAndVendorBoa
 
   const auto mapping = ValidateAndResolveJointMapping(cfg, model);
   ASSERT_TRUE(mapping.ok()) << mapping.status();
+  control.mutable_joints()->SwapElements(0, 1);
+  const auto reordered = ValidateAndResolveJointMapping(cfg, model);
+  ASSERT_TRUE(reordered.ok()) << reordered.status();
+  EXPECT_EQ(reordered->joint_index_by_id.at(42), 0u);
+  EXPECT_EQ(reordered->joints.front().actuator.board_name(), "external");
+  control.mutable_joints(0)->set_id(101);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
   cfg.Clear();
   model.Clear();
   EXPECT_EQ(mapping->update_rate_hz, 250u);
@@ -177,9 +222,13 @@ TEST(ValidationTest, ResolvesOwnedBindingsInCommandOrderAcrossSharedAndVendorBoa
   EXPECT_EQ(external.type, robot::board::FEETECH_BUS);
   EXPECT_EQ(external.comm.serial_config().port(), "/offline/vendor");
   ASSERT_EQ(mapping->joints.size(), 3u);
+  ASSERT_EQ(mapping->joint_index_by_id.size(), 3u);
+  EXPECT_EQ(mapping->joint_index_by_id.at(101), 0u);
+  EXPECT_EQ(mapping->joint_index_by_id.at(42), 1u);
+  EXPECT_EQ(mapping->joint_index_by_id.at(307), 2u);
   EXPECT_EQ(mapping->joints[0].actuator.actuator_name(), "elbow");
   EXPECT_EQ(mapping->joints[0].channel.index(), 1u);
-  const auto& resolved = mapping->joints[1];
+  const auto& resolved = mapping->joints.at(mapping->joint_index_by_id.at(42));
   EXPECT_EQ(resolved.actuator.actuator_name(), "wrist");
   EXPECT_EQ(resolved.actuator.board_name(), "external");
   EXPECT_EQ(resolved.channel.index(), 23u);
@@ -327,10 +376,18 @@ TEST(ValidationTest, JointControlAllowsOneOwnerForMultipleDistinctChannels) {
   channel->set_index(2);
   auto* second = control.add_joints();
   *second = control.joints(0);
+  second->set_id(202);
   second->set_channel(2);
+  second->set_model_joint_name("wrist");
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   second->set_actuator_name("wrist");
   ASSERT_TRUE(ValidateConfig(cfg).ok()) << ValidateConfig(cfg);
+  second->set_id(control.joints(0).id());
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  second->set_id(202);
+  second->set_model_joint_name("elbow");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  second->clear_model_joint_name();
   second->set_channel(1);
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   second->set_channel(2);
@@ -466,6 +523,11 @@ TEST(ValidationTest, CoordinatedJointNameCannotAlsoIdentifyALegacyActuatorOnAnot
   EXPECT_NE(status.message().find("elbow"), std::string::npos);
   actuator->set_actuator_name("legacy_elbow");
   EXPECT_TRUE(ValidateConfig(cfg).ok());
+  actuator->set_model_joint_name("unused");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  actuator->clear_model_joint_name();
+  robot.mutable_joint_control()->mutable_joints(0)->set_model_joint_name("legacy_elbow");
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
 }
 
 TEST(ValidationTest, JointControlRejectsSerialAliasesAcrossOwnersAndLegacyNodes) {
@@ -484,6 +546,7 @@ TEST(ValidationTest, JointControlRejectsSerialAliasesAcrossOwnersAndLegacyNodes)
   second->mutable_comm()->mutable_serial_config()->set_port((alias / "offline").string());
   auto* joint = control.add_joints();
   *joint = control.joints(0);
+  joint->set_id(202);
   joint->set_actuator_name("other_joint");
   joint->set_board_name("other");
   EXPECT_FALSE(ValidateConfig(cfg).ok());

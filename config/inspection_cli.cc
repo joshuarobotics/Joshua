@@ -105,11 +105,13 @@ absl::StatusOr<Value> Devices(const config::Config& cfg, const std::string& id) 
   size_t total = 0;
   auto add = [&](const std::string& kind,
                  const std::string& name,
-                 const google::protobuf::Message& config) {
-    const auto device_id = kind + ":" + name;
-    if (!id.empty() && id != device_id) return;
+                 const google::protobuf::Message& config,
+                 const std::string& stable_id = {}) {
+    const auto named_id = kind + ":" + name;
+    const auto& device_id = stable_id.empty() ? named_id : stable_id;
+    if (!id.empty() && id != device_id && id != named_id) return;
     ++total;
-    if (id.empty() && (devices.list_value().values_size() >= 128 || device_id.size() > 512)) return;
+    if (id.empty() && (devices.list_value().values_size() >= 128 || named_id.size() > 512)) return;
     Value v = Object();
     Set(v, "device_id", Text(device_id));
     Set(v, "kind", Text(kind));
@@ -130,7 +132,7 @@ absl::StatusOr<Value> Devices(const config::Config& cfg, const std::string& id) 
   for (const auto& joint : cfg.robot().joint_control().joints()) {
     robot::action::SingleAction action;
     *action.mutable_actuator() = joint;
-    add("actuator", joint.actuator_name(), action);
+    add("actuator", joint.actuator_name(), action, "joint:" + std::to_string(joint.id()));
   }
   if (!id.empty()) {
     if (total != 1)

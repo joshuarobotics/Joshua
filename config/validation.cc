@@ -399,18 +399,31 @@ absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
   ResolvedJointMapping mapping;
   mapping.update_rate_hz = control.update_rate_hz();
   mapping.joints.reserve(control.joints_size());
-  std::set<std::string> names;
+  std::set<std::string> display_names;
+  std::set<std::string> model_names;
   std::set<std::pair<std::string, uint32_t>> channels;
   for (const auto& joint : control.joints()) {
     const auto& name = joint.actuator_name();
     const auto& board_name = joint.board_name();
+    if (!joint.id())
+      return absl::InvalidArgumentError(
+          absl::StrCat("joint_control.joints[", mapping.joints.size(), "].id must be nonzero"));
+    if (!mapping.joint_index_by_id.emplace(joint.id(), mapping.joints.size()).second)
+      return absl::InvalidArgumentError(absl::StrCat("Duplicate joint_control id: ", joint.id()));
     if (!IsMappingName(name))
       return absl::InvalidArgumentError(
           absl::StrCat("joint_control.joints[",
                        mapping.joints.size(),
                        "].actuator_name requires printable text without surrounding whitespace"));
-    if (!names.insert(name).second)
+    if (!display_names.insert(name).second)
       return absl::InvalidArgumentError("Duplicate joint_control actuator_name: " + name);
+    const auto& model_name = ModelJointName(joint);
+    if (joint.has_model_joint_name() && !IsMappingName(model_name))
+      return absl::InvalidArgumentError(
+          "Joint " + name +
+          " requires a printable model_joint_name without surrounding whitespace");
+    if (!model_names.insert(model_name).second)
+      return absl::InvalidArgumentError("Duplicate joint_control model joint: " + model_name);
     if (!channels.emplace(board_name, joint.channel()).second)
       return absl::InvalidArgumentError("Duplicate joint_control channel for " + name);
     if (!mapping.boards.count(board_name)) {
@@ -438,7 +451,7 @@ absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
   }
   for (const auto& action : robot.actions().single_actions()) {
     const auto& name = action.actuator().actuator_name();
-    if (names.count(name))
+    if (display_names.count(name) || model_names.count(name))
       return absl::InvalidArgumentError(
           "Joint " + name + " is declared in both joint_control and actions.single_actions");
   }
@@ -887,6 +900,9 @@ absl::StatusOr<ResolvedJointMapping> ValidateAndResolveConfig(const Config& conf
           "Legacy am243_config is retired; endpoint fields belong in comm.ethercat_config");
   }
   for (const auto& action : robot.actions().single_actions()) {
+    if (action.actuator().has_model_joint_name())
+      return absl::InvalidArgumentError("Actuator " + action.actuator().actuator_name() +
+                                        " may only use model_joint_name in joint_control");
     ABSL_RETURN_IF_ERROR(robot::action::ValidateSingleActionMotor(action, robot.boards()));
     if (action.node().node_type() == ros2::node::BOARD_PUBSUB &&
         (!action.has_actuator() || action.action_type() != robot::action::ACTUATOR ||
@@ -921,6 +937,10 @@ absl::Status ValidateConfig(const Config& config) {
   return ValidateAndResolveConfig(config).status();
 }
 
+const std::string& ModelJointName(const robot::action::Actuator& actuator) {
+  return actuator.has_model_joint_name() ? actuator.model_joint_name() : actuator.actuator_name();
+}
+
 absl::StatusOr<ResolvedJointMapping> ValidateAndResolveJointMapping(const Config& config,
                                                                     const PhysicalLayout& model) {
   ABSL_ASSIGN_OR_RETURN(auto mapping, ValidateAndResolveConfig(config));
@@ -932,7 +952,7 @@ absl::StatusOr<ResolvedJointMapping> ValidateAndResolveJointMapping(const Config
       return absl::InvalidArgumentError("Missing or duplicate model joint: " + link.name());
   }
   for (const auto& joint : mapping.joints) {
-    const auto& name = joint.actuator.actuator_name();
+    const auto& name = ModelJointName(joint.actuator);
     const auto it = links.find(name);
     if (it == links.end()) return absl::InvalidArgumentError("Unknown model joint: " + name);
     const auto& link = *it->second;
@@ -951,7 +971,7 @@ absl::StatusOr<JointLimitsByName> ValidateAndResolveJointLimits(const Config& co
   ABSL_ASSIGN_OR_RETURN(auto mapping, ValidateAndResolveJointMapping(config, model));
   JointLimitsByName limits;
   for (const auto& joint : mapping.joints)
-    limits.emplace(joint.actuator.actuator_name(), joint.capabilities.position_limits);
+    limits.emplace(ModelJointName(joint.actuator), joint.capabilities.position_limits);
   return limits;
 }
 

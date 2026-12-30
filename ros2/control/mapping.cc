@@ -33,7 +33,7 @@ constexpr char kMockPlugin[] = "mock_components/GenericSystem";
 absl::StatusOr<config::PhysicalLayout> ReadJoints(const XMLElement& robot,
                                                   const config::JointControl& control) {
   std::set<std::string> controlled;
-  for (const auto& joint : control.joints()) controlled.insert(joint.actuator_name());
+  for (const auto& joint : control.joints()) controlled.insert(config::ModelJointName(joint));
   config::PhysicalLayout model;
   for (auto* joint = robot.FirstChildElement("joint"); joint;
        joint = joint->NextSiblingElement("joint")) {
@@ -188,7 +188,7 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
   for (const auto& joint : mapping.joints) {
     const auto& board_name = joint.actuator.board_name();
     const auto& board = mapping.boards.at(board_name);
-    const auto& name = joint.actuator.actuator_name();
+    const auto& name = config::ModelJointName(joint.actuator);
     if (joint.capabilities.command != command_type)
       return absl::InvalidArgumentError(
           "The forward controller requires a common command interface");

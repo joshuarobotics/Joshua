@@ -29,11 +29,12 @@ robot {
   joint_control {
     update_rate_hz: 100
     joints {
-      actuator_name: "wrist" board_name: "bus" channel: 7
+      id: 18446744073709551615 actuator_name: "Wrist #2" model_joint_name: "wrist"
+      board_name: "bus" channel: 7
       motor_type: MOTOR_STS3215 operational_upper_limit: 2048 sts3215_config {}
     }
     joints {
-      actuator_name: "elbow" board_name: "bus" channel: 3
+      id: 101 actuator_name: "elbow" board_name: "bus" channel: 3
       motor_type: MOTOR_STS3215 operational_upper_limit: 1024 sts3215_config {}
     }
   }
@@ -79,20 +80,32 @@ class InspectionCliTest(unittest.TestCase):
                 "board:legacy",
                 "board:bus",
                 "actuator:hand",
-                "actuator:wrist",
-                "actuator:elbow",
+                "joint:18446744073709551615",
+                "joint:101",
             ],
         )
         self.assertEqual(
             devices["actuator:hand"]["configured"]["action_type"], "ACTUATOR"
         )
-        for name, channel in (("wrist", 7), ("elbow", 3)):
-            key = "actuator:" + name
+        for identity, channel in (("18446744073709551615", 7), ("101", 3)):
+            key = "joint:" + identity
             device = self.inspect(PRESET, key)["device"]
             self.assertEqual(device, devices[key])
+            self.assertEqual(device["kind"], "actuator")
+            self.assertEqual(device["configured"]["actuator"]["id"], identity)
             self.assertEqual(device["configured"]["actuator"]["channel"], channel)
             self.assertNotIn("node", device["configured"])
         self.assertEqual(self.inspect(PRESET, "actuator:missing", "NOT_FOUND"), {})
+
+    def test_coordinated_id_survives_rename_and_numeric_names(self):
+        preset = PRESET.replace("Wrist #2", "101")
+        key = "joint:18446744073709551615"
+        device = self.inspect(preset, key)["device"]
+        self.assertEqual(device["name"], "101")
+        self.assertEqual(device["configured"]["actuator"]["model_joint_name"], "wrist")
+        self.assertEqual(self.inspect(preset, "actuator:101")["device"], device)
+        self.assertEqual(self.inspect(preset, "joint:101")["device"]["name"], "elbow")
+        self.assertEqual(self.inspect(preset, "actuator:Wrist #2", "NOT_FOUND"), {})
 
     def test_description_searches_past_inventory_limit(self):
         boards = "".join(
@@ -103,7 +116,8 @@ class InspectionCliTest(unittest.TestCase):
         self.assertEqual(len(inventory["devices"]), 128)
         self.assertEqual(inventory["omitted_devices"], 3)
         self.assertEqual(
-            self.inspect(preset, "actuator:wrist")["device"]["name"], "wrist"
+            self.inspect(preset, "joint:18446744073709551615")["device"]["name"],
+            "Wrist #2",
         )
         duplicate = preset.replace('extra1"', 'extra0"')
         self.assertEqual(

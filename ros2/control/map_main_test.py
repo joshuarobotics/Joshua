@@ -58,7 +58,7 @@ class MapMainTest(unittest.TestCase):
                 update_rate_hz: 100
                 vendor_boards: "2nd arm=bus"
                 joints {
-                  actuator_name: "wrist" board_name: "2nd arm=bus"
+                  id: 101 actuator_name: "wrist" board_name: "2nd arm=bus"
                   motor_type: MOTOR_STS3215 operational_upper_limit: 2048
                   sts3215_config {}
                 }

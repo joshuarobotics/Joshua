@@ -102,8 +102,11 @@ room for that prefix.
 Joshua's `board_name` and vendor plugin arguments keep the original spelling.
 The CLI splits `BOARD=package/Class` at the last equals sign, so a board
 named `arm=left` uses `arm=left=package/Class`. Quote the whole argument
-in the shell when needed. Joint names retain their exact model spelling
-in both URDF and the controller's YAML joint list.
+in the shell when needed. URDF and controller YAML use the exact model
+joint names resolved by Joshua in preset order. In the mock preset, ID
+`202` has the display name `Wrist (Motor #2)` and binds to `wrist`.
+ID `101` uses `elbow` for both. Changing the wrist display name leaves
+both files unchanged.
 
 A controlled joint may have at most one URDF `safety_controller`. Its
 soft limits must overlap the configured position range. Each mock joint starts at the
