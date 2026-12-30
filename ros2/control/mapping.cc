@@ -1,9 +1,11 @@
 #include "ros2/control/mapping.h"
 
+#include <algorithm>
 #include <exception>
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -15,6 +17,7 @@
 #include "config/validation.h"
 #include "hardware_interface/component_parser.hpp"
 #include "re2/re2.h"
+#include "rmw/validate_full_topic_name.h"
 #include "rmw/validate_node_name.h"
 #include "tinyxml2.h"
 #include "utils/status_macros.h"
@@ -42,6 +45,10 @@ absl::StatusOr<config::PhysicalLayout> ReadJoints(const XMLElement& robot,
     link->set_name(name);
     if (joint->FirstChildElement("mimic"))
       return absl::InvalidArgumentError(absl::StrCat("Cannot command mimic joint ", name));
+    const auto* safety = joint->FirstChildElement("safety_controller");
+    if (safety && safety->NextSiblingElement("safety_controller"))
+      return absl::InvalidArgumentError(
+          absl::StrCat("Duplicate URDF safety_controller for ", name));
     if (joint->Attribute("type", "fixed")) {
       link->set_joint_type(config::KinematicLink::FIXED);
       continue;
@@ -113,11 +120,14 @@ absl::StatusOr<const char*> InterfaceName(config::JointInterface interface) {
 }
 
 std::string HardwareSystemName(const std::string& board, std::set<std::string>& node_names) {
+  constexpr std::string_view kParameterService = "/set_parameters_atomically";
+  constexpr auto kMaxLength = std::min<size_t>(
+      RMW_NODE_NAME_MAX_NAME_LENGTH, (RMW_TOPIC_MAX_NAME_LENGTH)-1 - kParameterService.size());
   const auto base = absl::StrReplaceAll(board, {{"-", "_"}, {".", "_"}});
-  auto name = base.substr(0, RMW_NODE_NAME_MAX_NAME_LENGTH);
+  auto name = base.substr(0, kMaxLength);
   for (int index = 2; !node_names.insert(absl::AsciiStrToLower(name)).second; ++index) {
     const auto suffix = absl::StrCat("_", index);
-    name = base.substr(0, RMW_NODE_NAME_MAX_NAME_LENGTH - suffix.size()) + suffix;
+    name = base.substr(0, kMaxLength - suffix.size()) + suffix;
   }
   return name;
 }

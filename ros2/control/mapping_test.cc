@@ -10,6 +10,7 @@
 #include "gtest/gtest.h"
 #include "hardware_interface/component_parser.hpp"
 #include "rclcpp/parameter_map.hpp"
+#include "rmw/validate_full_topic_name.h"
 #include "rmw/validate_node_name.h"
 
 namespace ros2_control_adapter {
@@ -157,6 +158,10 @@ TEST_F(MappingTest, ChecksEffectiveSoftLimitsAndStartsMockInsideTheOverlap) {
   const auto& elbow = systems.at(0).joints.at(1);
   EXPECT_EQ(elbow.name, "elbow");
   EXPECT_EQ(std::stod(elbow.state_interfaces.at(0).initial_value), 0.9);
+  model.insert(model.find("</joint>"),
+               "<safety_controller soft_lower_limit='0.1' soft_upper_limit='0.6' "
+               "k_position='20' k_velocity='1'/>");
+  EXPECT_FALSE(MapJointControl(cfg, model).ok());
 }
 
 TEST_F(MappingTest, HardwareNodeNamesAreValidAndDistinctWithoutChangingBoardIdentity) {
@@ -196,11 +201,14 @@ TEST_F(MappingTest, LongBoardNamesLeaveRoomForUniqueHardwareNodeSuffixes) {
   const auto systems = hardware_interface::parse_control_resources_from_urdf(output->urdf);
   ASSERT_EQ(systems.size(), 2u);
   EXPECT_EQ(systems[0].hardware_parameters.at("board_name"), first);
-  EXPECT_EQ(systems[1].name, second.substr(0, second.size() - 2) + "_2");
+  EXPECT_EQ(systems[1].name, second.substr(0, systems[0].name.size() - 2) + "_2");
   for (const auto& system : systems) {
     int validation;
     ASSERT_EQ(rmw_validate_node_name(system.name.c_str(), &validation, nullptr), RMW_RET_OK);
     EXPECT_EQ(validation, RMW_NODE_NAME_VALID);
+    const auto service = "/" + system.name + "/set_parameters_atomically";
+    ASSERT_EQ(rmw_validate_full_topic_name(service.c_str(), &validation, nullptr), RMW_RET_OK);
+    EXPECT_EQ(validation, RMW_TOPIC_VALID);
   }
 }
 

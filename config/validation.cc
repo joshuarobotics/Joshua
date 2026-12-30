@@ -360,6 +360,9 @@ absl::StatusOr<std::vector<Connection>> ResolveConnections(
 
 absl::StatusOr<ResolvedControlBoard> ResolveControlBoard(const robot::board::Board& board) {
   if (board.board_type() == robot::board::MOCK && !board.has_comm()) {
+    if (board.protocol() != robot::board::BOARD_PROTOCOL_UNSPECIFIED)
+      return absl::InvalidArgumentError("Mock control board cannot select a protocol: " +
+                                        board.name());
     std::set<uint32_t> indices;
     for (const auto& channel : board.channels()) {
       if (!indices.insert(channel.index()).second)
@@ -371,6 +374,9 @@ absl::StatusOr<ResolvedControlBoard> ResolveControlBoard(const robot::board::Boa
     return absl::InvalidArgumentError(
         "Joint control requires a Feetech bus or a mock without comm: " + board.name());
   }
+  if (board.has_firmware())
+    return absl::InvalidArgumentError("Mock and Feetech control boards must omit firmware: " +
+                                      board.name());
   return ResolvedControlBoard{board.board_type(), board.comm(), ControlBoardOwner::kJoshua};
 }
 

@@ -308,6 +308,21 @@ TEST(ValidationTest, JointControlRejectsDuplicateMockChannelIndices) {
   EXPECT_TRUE(ValidateConfig(cfg).ok());
 }
 
+TEST(ValidationTest, MappedBoardsRejectUnsupportedFirmwareAndProtocolSettings) {
+  auto cfg = ControlledArm();
+  auto* board = cfg.mutable_robot()->mutable_boards(0);
+  board->mutable_firmware()->set_min_proto_version(4);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  board->set_board_type(robot::board::MOCK);
+  board->clear_comm();
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  board->clear_firmware();
+  board->set_protocol(robot::board::JOSHUA_WIRE);
+  EXPECT_FALSE(ValidateConfig(cfg).ok());
+  board->clear_protocol();
+  EXPECT_TRUE(ValidateConfig(cfg).ok());
+}
+
 TEST(ValidationTest, MockServoChannelsAllowOmittedSettingsButRejectUnrelatedWiring) {
   auto cfg = ControlledArm();
   auto* board = cfg.mutable_robot()->mutable_boards(0);
