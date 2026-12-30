@@ -29,21 +29,25 @@ class FakeFeetechBus : public comm::FakeCallerSizedMessageTransport {
     QueueResponse(MakeStatusResponse(id, 0, data));
   }
 
-  void Identify(uint8_t id) {
+  void Identify(uint8_t id, uint8_t return_level = 1) {
     Reply(id);
     Reply(id, {9, 3});
-    Reply(id, {1});
+    Reply(id, {return_level});
   }
 
-  void Hold(uint8_t id, uint16_t position, uint16_t speed) {
-    const auto lo = static_cast<uint8_t>(position);
-    const auto hi = static_cast<uint8_t>(position >> 8);
+  void HoldPreflight(uint8_t id, uint16_t position) {
     Reply(id, {9, 3});
     Reply(id, {0});
     Reply(id, {0, 0, 255, 15});
     Reply(id, {0});
-    Reply(id, {lo, hi, 0, 0});
-    Reply(id);
+    Reply(id, {static_cast<uint8_t>(position), static_cast<uint8_t>(position >> 8), 0, 0});
+  }
+
+  void Hold(uint8_t id, uint16_t position, uint16_t speed, uint8_t return_level = 1) {
+    HoldPreflight(id, position);
+    const auto lo = static_cast<uint8_t>(position);
+    const auto hi = static_cast<uint8_t>(position >> 8);
+    if (return_level) Reply(id);
     Reply(id, {lo, hi, 0, 0, static_cast<uint8_t>(speed), static_cast<uint8_t>(speed >> 8)});
     Reply(id, {lo, hi, 0, 0});
     Reply(id, {1});

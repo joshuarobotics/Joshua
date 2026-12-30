@@ -10,12 +10,9 @@
 #include "robot/board/proto/board.pb.h"
 #include "robot/comm/factory/comm_factory.h"
 #include "robot/comm/proto/comm.pb.h"
-#include "robot/comm/testing/fake_caller_sized_message_transport.h"
 
 namespace robot::board {
 namespace {
-
-using robot::comm::FakeCallerSizedMessageTransport;
 
 robot::board::Board MakeArmBusBoard() {
   robot::board::Board board;
@@ -39,7 +36,7 @@ robot::board::Board MakeArmBusBoard() {
 class FeetechBusBoardTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    transport_ = std::make_shared<FakeCallerSizedMessageTransport>();
+    transport_ = std::make_shared<FakeFeetechBus>();
     robot::comm::CommFactory::SetCommTransportFactoryForTesting(
         [this](const robot::comm::Comm&) -> absl::StatusOr<robot::comm::CommTransport> {
           ++transport_creations_;
@@ -60,7 +57,7 @@ class FeetechBusBoardTest : public ::testing::Test {
   }
 
   int transport_creations_ = 0;
-  std::shared_ptr<FakeCallerSizedMessageTransport> transport_;
+  std::shared_ptr<FakeFeetechBus> transport_;
 };
 
 TEST_F(FeetechBusBoardTest, InitIdentifiesEveryConfiguredServo) {
@@ -300,6 +297,24 @@ TEST_F(FeetechBusBoardTest, InvalidReturnLevelFailsBeforeAnyWrites) {
   FeetechBusBoard board;
   EXPECT_EQ(board.Init(MakeArmBusBoard()).code(), absl::StatusCode::kFailedPrecondition);
   EXPECT_EQ(transport_->write_calls_, 0);
+}
+
+TEST_F(FeetechBusBoardTest, SendOnlyHoldRequiresTorqueOffReadbackBeforeReuse) {
+  transport_->Identify(5, 0);
+  FeetechBusBoard board;
+  ASSERT_TRUE(board.Init(MakeArmBusBoard()).ok());
+  auto channel = board.OpenChannel(1).value();
+  transport_->Hold(5, 2048, 100, 0);
+  ASSERT_TRUE(channel->EnableAtPresentPosition(1700, 2300, 100).ok());
+  transport_->Reply(5, {0});
+  EXPECT_TRUE(channel->Disable().ok());
+  EXPECT_EQ(transport_->last_written_, feetech::BuildReadPacket(5, feetech::kRegTorqueEnable, 1));
+  transport_->Hold(5, 2048, 100, 0);
+  ASSERT_TRUE(channel->EnableAtPresentPosition(1700, 2300, 100).ok());
+  transport_->QueueResponse({});
+  EXPECT_FALSE(channel->Disable().ok());
+  EXPECT_FALSE(channel->SetTarget(TargetMode::kPosition, 2100).ok());
+  EXPECT_EQ(transport_->write_calls_, 4);
 }
 
 TEST_F(FeetechBusBoardTest, PositionHoldRestoresConfiguredSpeedAfterZeroSpeedAndDisable) {

@@ -56,7 +56,7 @@ class FeetechBusChannel : public BoardChannel {
 
   absl::Status Disable() override {
     std::lock_guard lock(state_->bus_mutex);
-    return WriteTorqueEnableLocked(false);
+    return DisableLocked();
   }
 
   absl::Status SetTarget(TargetMode mode, float value) override {
@@ -117,17 +117,29 @@ class FeetechBusChannel : public BoardChannel {
           "Position hold requires a disabled, stationary servo within limits");
 
     staged_move_speed_ = static_cast<uint16_t>(move_speed);
+    verify_disable_ = !acknowledge_writes_;
     auto status = HoldPositionLocked(position);
     if (!status.ok()) {
-      auto disabled = WriteTorqueEnableLocked(false);
+      auto disabled = DisableLocked();
       if (!disabled.ok())
-        return absl::Status(status.code(),
-                            absl::StrCat(status.message(), "; disable: ", disabled.message()));
+        return absl::AbortedError(
+            absl::StrCat(status.message(), "; disable unconfirmed: ", disabled.message()));
     }
     return status;
   }
 
  private:
+  absl::Status DisableLocked() {
+    ABSL_RETURN_IF_ERROR(WriteTorqueEnableLocked(false));
+    if (!verify_disable_) return absl::OkStatus();
+    auto torque = ReadRegistersLocked(feetech::kRegTorqueEnable, 1);
+    if (!torque.ok()) return state_->FailExchange(torque.status());
+    if ((*torque)[0] != 0)
+      return state_->FailExchange(absl::FailedPreconditionError("STS3215 torque remains enabled"));
+    verify_disable_ = false;
+    return absl::OkStatus();
+  }
+
   absl::StatusOr<std::vector<uint8_t>> ReadForEnableLocked(uint8_t address, uint8_t count) {
     if (!state_->exchange_fault.ok()) return state_->exchange_fault;
     auto data = ReadRegistersLocked(address, count);
@@ -229,6 +241,7 @@ class FeetechBusChannel : public BoardChannel {
   const uint8_t servo_id_;
   const uint16_t move_time_ms_;
   const bool acknowledge_writes_;
+  bool verify_disable_ = false;
   uint16_t staged_move_speed_ = 0;
 };
 

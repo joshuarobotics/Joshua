@@ -21,8 +21,10 @@ For an already validated binding on an open board, `ActionFactory::CreateMotor`
 opens the channel and initializes the registered actuator. The caller owns
 the board lifetime. Coordinated callers use `CheckJointCommand` to preflight
 every target before sending any, `ReadPositionRadians` for SI feedback and
-`EnableAtPresentPosition` for measured activation. Unsupported drivers
-return an error. The STS3215 driver shares these checks with `SetAction`
+`EnableAtPresentPosition` for measured activation. On failure, preserve
+the channel's `ABORTED` status for unconfirmed rollback. Callers disable
+only previously activated motors. Unsupported drivers return an error.
+The STS3215 driver shares these checks with `SetAction`
 and keeps the ordinary `SetTorque` policy below.
 
 [ControlGate](interfaces/control_gate.h) owns ordinary disable and latched

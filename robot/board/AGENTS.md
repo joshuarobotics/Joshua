@@ -55,8 +55,10 @@ Servo IDs range from 1 through 253. Zero is unset in Joshua.
 
 At identification, read each servo's status-return level (register 8). Level 1
 writes must consume and validate the acknowledgment before releasing the bus.
-Level 0 writes are send-only. Preserve the configured reply policy and never
-retry a write automatically.
+Level 0 writes are send-only. When disabling a measured hold on a level 0
+servo, read the torque register under the same lock and require zero.
+Missing or nonzero readback faults the bus. Ordinary level 0 torque commands
+retain their send-only behavior. Never retry a write automatically.
 
 An explicit STS3215 position-hold enable serializes the entire operation on the
 shared bus. It checks the servo model, position mode, native limits, torque,
@@ -65,7 +67,9 @@ inside the servo's angle registers. If either end exceeds them, enable
 fails before the first goal write. The first goal write uses the measured tick and may
 itself energize the servo. Read back the goal and stationary position before
 explicit torque enable, then verify again if an enable write was needed. On
-failure after a goal write, attempt torque disable. A register discrepancy
+failure after attempting the first goal write, the channel owns the single
+disable attempt for that servo. Return `ABORTED` if rollback is unconfirmed.
+Preflight failures leave the servo untouched. A register discrepancy
 can be detected only after the device responds. These checks bound the host
 command, while physical displacement depends on firmware, telemetry and load.
 

@@ -77,7 +77,6 @@ cc_test(
         "//robot/board/proto:board_cc_proto",
         "//robot/comm/factory:comm_factory",
         "//robot/comm/proto:comm_cc_proto",
-        "//robot/comm/testing:fake_caller_sized_message_transport",
         "@abseil-cpp//absl/status:status",
         "@googletest//:gtest_main",
     ],
