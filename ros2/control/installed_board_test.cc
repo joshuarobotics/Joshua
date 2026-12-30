@@ -33,11 +33,14 @@ TEST_P(InstalledBoardTest, FaultWithdrawsThePackagedBoard) {
   const rclcpp::Time time(0);
   const rclcpp::Duration period(0, 10000000);
   ASSERT_EQ(manager.read(time, period).result, hardware_interface::return_type::OK);
-  ASSERT_TRUE(wrist.set_value(0.5));
-  ASSERT_TRUE(elbow.set_value(1.25));
-  ASSERT_EQ(manager.write(time, period).result, hardware_interface::return_type::OK);
-  ASSERT_EQ(manager.read(time, period).result, hardware_interface::return_type::OK);
-  EXPECT_NEAR(position.get_optional().value(), 1.25, 1e-6);
+  if (!GetParam()) {
+    ASSERT_TRUE(wrist.set_value(0.5));
+    ASSERT_TRUE(elbow.set_value(1.25));
+    ASSERT_EQ(manager.write(time, period).result, hardware_interface::return_type::OK);
+    ASSERT_EQ(manager.write(time, period).result, hardware_interface::return_type::OK);
+    ASSERT_EQ(manager.read(time, period).result, hardware_interface::return_type::OK);
+    EXPECT_NEAR(position.get_optional().value(), 1.25, 1e-6);
+  }
 
   ASSERT_TRUE(wrist.set_value(0.25));
   if (GetParam()) {

@@ -58,11 +58,13 @@ class PackageMetadataTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertIn("mock cycle failed", result.stdout)
-                report = mock_timing_report({1: (10000, 10)}, {}, result.stdout)
+                samples = {} if overdue else {1: (10000, 10)}
+                report = mock_timing_report(samples, {}, result.stdout)
                 self.assertTrue(report["terminal_fault"])
-                self.assertEqual(report["samples"], 2)
+                self.assertEqual(report["samples"], len(samples) + 1)
                 self.assertEqual(report["missing_samples"], 0)
                 if overdue:
+                    self.assertIsNone(report["absolute_start_jitter_us"])
                     self.assertEqual(report["missed_deadlines"], 1)
                     self.assertGreaterEqual(report["duration_us"]["max"], 10000)
 

@@ -121,6 +121,37 @@ class BoardSystemTest : public testing::Test {
     ASSERT_EQ(system.perform_command_mode_switch(claims, {}), return_type::OK);
   }
 
+  void ConfigureBoardPair(BoardSystem& peer) {
+    UseFeetech();
+    auto* elbow = config.mutable_robot()->mutable_joint_control()->mutable_joints(1);
+    elbow->set_board_name("elbow_bus");
+    elbow->mutable_sts3215_config()->clear_hold_position_on_enable();
+    auto* mock = config.mutable_robot()->add_boards();
+    mock->set_name("elbow_bus");
+    mock->set_board_type(robot::board::MOCK);
+    auto* channel = mock->add_channels();
+    channel->set_index(1);
+    channel->set_drive(robot::board::SERVO_BUS_UART);
+    ASSERT_NO_FATAL_FAILURE(Prepare());
+    ASSERT_EQ(system.init(params), CallbackReturn::SUCCESS);
+    system.on_export_state_interfaces();
+    system.on_export_command_interfaces();
+    wire->Identify(11);
+    wire->Identify(12);
+    wire->Reply(12, {0, 4});
+    ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
+    ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
+
+    params.hardware_info =
+        hardware_interface::parse_control_resources_from_urdf(params.hardware_info.original_xml)
+            .at(1);
+    ASSERT_EQ(peer.init(params), CallbackReturn::SUCCESS);
+    peer.on_export_state_interfaces();
+    commands = peer.on_export_command_interfaces();
+    ASSERT_EQ(peer.on_configure(state), CallbackReturn::SUCCESS);
+    ASSERT_EQ(peer.on_activate(state), CallbackReturn::SUCCESS);
+  }
+
   const std::vector<std::string> claims{"wrist/position", "elbow/position"};
 
   void Command(double wrist, double elbow) {
@@ -353,6 +384,33 @@ TEST_F(BoardSystemTest, PreparedStopDoesNotExcuseAnUnrelatedMissingCommand) {
   EXPECT_EQ(system.write(time, period), return_type::ERROR);
 }
 
+TEST_F(BoardSystemTest, AbandonedStopDoesNotExcuseALaterPartialBatch) {
+  ASSERT_NO_FATAL_FAILURE(ActivateFeetech());
+  ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  Positions();
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  ASSERT_TRUE(commands[0]->set_value(0.5));
+  wire->Reply(11);
+  wire->Reply(12);
+  EXPECT_EQ(system.write(time, period), return_type::ERROR);
+}
+
+TEST_F(BoardSystemTest, AbandonedStopAfterDisarmRejectsCommandsUntilRecovery) {
+  ASSERT_NO_FATAL_FAILURE(ActivateFeetech());
+  ASSERT_EQ(system.prepare_command_mode_switch({}, {claims[1]}), return_type::OK);
+  ASSERT_TRUE(commands[0]->set_value(0.5));
+  wire->Reply(11);
+  wire->Reply(12);
+  ASSERT_EQ(system.write(time, period), return_type::OK);
+  Positions();
+  ASSERT_EQ(system.read(time, period), return_type::OK);
+  const auto before = wire->written_.size();
+  Command(0.6, 1.25);
+  EXPECT_EQ(system.write(time, period), return_type::ERROR);
+  EXPECT_EQ(wire->written_.size(), before);
+}
+
 TEST_F(BoardSystemTest, LostClaimDisablesTheBoardUntilReclaimedWithFreshFeedback) {
   ASSERT_NO_FATAL_FAILURE(ActivateFeetech());
   const auto before = wire->written_.size();
@@ -445,43 +503,38 @@ TEST_F(BoardSystemTest, FailedFirstHoldWithUnconfirmedRollbackBlocksReuse) {
   EXPECT_EQ(system.on_configure(state), CallbackReturn::ERROR);
 }
 
-TEST_F(BoardSystemTest, FailedHoldWithdrawsAPeerAlreadyArmedDuringTheSwitch) {
-  UseFeetech();
-  auto* elbow = config.mutable_robot()->mutable_joint_control()->mutable_joints(1);
-  elbow->set_board_name("elbow_bus");
-  elbow->mutable_sts3215_config()->clear_hold_position_on_enable();
-  auto* mock = config.mutable_robot()->add_boards();
-  mock->set_name("elbow_bus");
-  mock->set_board_type(robot::board::MOCK);
-  auto* channel = mock->add_channels();
-  channel->set_index(1);
-  channel->set_drive(robot::board::SERVO_BUS_UART);
-  ASSERT_NO_FATAL_FAILURE(Prepare());
-  ASSERT_EQ(system.init(params), CallbackReturn::SUCCESS);
-  system.on_export_state_interfaces();
-  system.on_export_command_interfaces();
-  wire->Identify(11);
-  wire->Identify(12);
-  wire->Reply(12, {0, 4});
-  ASSERT_EQ(system.on_configure(state), CallbackReturn::SUCCESS);
-  ASSERT_EQ(system.on_activate(state), CallbackReturn::SUCCESS);
-
+TEST_F(BoardSystemTest, WithdrawalBetweenPrepareAndPerformPreventsPeerEnable) {
   BoardSystem peer;
-  params.hardware_info =
-      hardware_interface::parse_control_resources_from_urdf(params.hardware_info.original_xml)
-          .at(1);
-  ASSERT_EQ(peer.init(params), CallbackReturn::SUCCESS);
-  peer.on_export_state_interfaces();
-  auto handles = peer.on_export_command_interfaces();
-  ASSERT_EQ(peer.on_configure(state), CallbackReturn::SUCCESS);
-  ASSERT_EQ(peer.on_activate(state), CallbackReturn::SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
+  ASSERT_EQ(system.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_EQ(system.on_deactivate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::ERROR);
+  EXPECT_EQ(peer.write(time, period), return_type::ERROR);
+}
+
+TEST_F(BoardSystemTest, StoppingBeforeHardwareDeactivationKeepsThePeerAvailable) {
+  BoardSystem peer;
+  ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
+  ASSERT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::OK);
   ASSERT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::OK);
-  ASSERT_TRUE(handles[0]->set_value(1.1));
+  ASSERT_EQ(peer.perform_command_mode_switch({}, claims), return_type::OK);
+  ASSERT_EQ(peer.on_deactivate(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(peer.prepare_command_mode_switch(claims, {}), return_type::ERROR);
+  wire->Reply(12, {0, 4});
+  EXPECT_EQ(system.read(time, period), return_type::OK);
+}
+
+TEST_F(BoardSystemTest, FailedHoldWithdrawsAPeerAlreadyArmedDuringTheSwitch) {
+  BoardSystem peer;
+  ASSERT_NO_FATAL_FAILURE(ConfigureBoardPair(peer));
+  ASSERT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::OK);
+  ASSERT_TRUE(commands[0]->set_value(1.1));
 
   wire->QueueResponse({});
   EXPECT_EQ(system.perform_command_mode_switch(claims, {}), return_type::ERROR);
   EXPECT_EQ(peer.write(time, period), return_type::ERROR);
-  EXPECT_TRUE(std::isnan(handles[0]->get_optional().value()));
+  EXPECT_TRUE(std::isnan(commands[0]->get_optional().value()));
   EXPECT_EQ(peer.perform_command_mode_switch(claims, {}), return_type::ERROR);
   EXPECT_EQ(peer.on_error(state), CallbackReturn::SUCCESS);
 }

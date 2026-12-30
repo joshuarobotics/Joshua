@@ -165,18 +165,23 @@ a read or write. Each adapter serializes these callbacks with activation,
 deactivation and cleanup under its own mutex. A switch can wait for
 synchronous I/O, and measured enable can delay the next cycle.
 Jazzy can skip a stopping controller's update before performing the
-switch. If the only missing commands in a partial batch belong to
-interfaces prepared to stop, the adapter discards the batch and disarms
-the board immediately. Any other partial batch still faults the board.
+switch. On the first write after preparation, if only the stopping
+interfaces lack commands, the adapter discards the partial batch and
+disarms immediately. If the switch has not released the claims by the
+next write, the adapter reports an error. A timed-out request cannot
+excuse later partial batches.
 
 The generated position controller spans all coordinated boards in the
 process's single `JOSHUA_CONTROL_CONFIG`. Jazzy can withdraw a failed
 board's interfaces before the controller releases its other claims,
 skipping the remaining stop callbacks. Multi-board adapters therefore
-share one fault flag for that configuration. A peer checks it on the
-next read, write or mode switch, clears commands, attempts disable and
-returns an error to Resource Manager. Already completed and in-flight
-writes cannot be recalled. Reconfigure the affected boards before
+share one fault flag for that configuration. Deactivating or releasing a
+board with outstanding claims or a prepared start also sets the flag.
+Stop the controller before taking a board offline for normal maintenance.
+An inactive board rejects start requests during preparation. A peer
+checks the flag on the next read, write or mode switch, clears commands,
+attempts disable and returns an error to Resource Manager. Completed
+and in-flight writes cannot be recalled. Reconfigure the affected boards before
 restarting the controllers. A new session never clears an old session's
 fault. The adapter uses this flag because Jazzy 4.50's hardware group
 can repeatedly report the same error after all boards are unconfigured.
@@ -211,6 +216,10 @@ separately. A failing mock read or write logs its final cycle because
 Resource Manager can remove the interfaces before the next introspection
 publication. [The report](control/mock_timing.py) merges this record by
 cycle number and prints the partial results before the test fails.
+Only the first write following a read completes a sample. A failure on
+the first read or write contributes duration and deadline counts even
+when there is no earlier read to measure jitter against. The jitter
+summary is null if no interval is available.
 No samples are buffered or sorted by the plugin.
 
 [The shared calculation](../utils/cycle_timing.py) reports microseconds,

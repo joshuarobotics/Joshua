@@ -187,11 +187,16 @@ void BoardSystem::ClearCommands() {
 }
 
 void BoardSystem::ResetClaims() {
-  active_ = false;
+  bool interrupted = start_prepared_;
   for (auto& joint : joints_) {
+    interrupted |= joint.claimed;
     joint.claimed = false;
     joint.stopping = false;
   }
+  if (interrupted && control_fault_) control_fault_->store(true);
+  active_ = false;
+  start_prepared_ = false;
+  pending_interval_us_.reset();
   ClearCommands();
 }
 
@@ -220,11 +225,18 @@ CallbackReturn BoardSystem::on_error(const rclcpp_lifecycle::State&) {
   return Release();
 }
 
-return_type BoardSystem::prepare_command_mode_switch(const std::vector<std::string>&,
+return_type BoardSystem::prepare_command_mode_switch(const std::vector<std::string>& start,
                                                      const std::vector<std::string>& stop) {
   std::lock_guard lock(session_mutex_);
-  for (auto& joint : joints_)
+  start_prepared_ = false;
+  for (auto& joint : joints_) {
     joint.stopping = std::find(stop.begin(), stop.end(), joint.key) != stop.end();
+    start_prepared_ |= std::find(start.begin(), start.end(), joint.key) != start.end();
+  }
+  if (start_prepared_ && (!active_ || (control_fault_ && control_fault_->load()))) {
+    start_prepared_ = false;
+    return return_type::ERROR;
+  }
   return return_type::OK;
 }
 
@@ -232,12 +244,16 @@ return_type BoardSystem::perform_command_mode_switch(const std::vector<std::stri
                                                      const std::vector<std::string>& stop) {
   std::lock_guard lock(session_mutex_);
   if (!CheckSession()) return return_type::ERROR;
+  start_prepared_ = false;
   bool changed = false;
   bool complete = true;
   for (auto& joint : joints_) {
     joint.stopping = false;
     const bool starting = std::find(start.begin(), start.end(), joint.key) != start.end();
-    if (starting && !active_) return return_type::ERROR;
+    if (starting && !active_) {
+      Check(absl::FailedPreconditionError("Board inactive during controller start"));
+      return return_type::ERROR;
+    }
     if (starting || std::find(stop.begin(), stop.end(), joint.key) != stop.end()) {
       joint.claimed = starting;
       changed = true;
@@ -257,8 +273,8 @@ return_type BoardSystem::read(const rclcpp::Time&, const rclcpp::Duration&) {
   const auto start = profile_mock_ ? Clock::now() : Clock::time_point{};
   std::lock_guard lock(session_mutex_);
   if (profile_mock_) {
-    if (read_start_ != Clock::time_point{})
-      pending_interval_us_ = Microseconds(start - read_start_).count();
+    pending_interval_us_ =
+        read_start_ == Clock::time_point{} ? 0 : Microseconds(start - read_start_).count();
     read_start_ = start;
   }
   if (!CheckSession()) return return_type::ERROR;
@@ -271,16 +287,23 @@ return_type BoardSystem::read(const rclcpp::Time&, const rclcpp::Duration&) {
 return_type BoardSystem::write(const rclcpp::Time&, const rclcpp::Duration&) {
   std::lock_guard lock(session_mutex_);
   if (!CheckSession()) return return_type::ERROR;
-  if (group_->state() == State::kInactive) return return_type::OK;
+  if (group_->state() == State::kInactive) {
+    if (std::all_of(
+            joints_.begin(), joints_.end(), [](const Joint& joint) { return joint.claimed; }))
+      return FinishCycle(absl::FailedPreconditionError("Controller stop did not complete"));
+    pending_interval_us_.reset();
+    return return_type::OK;
+  }
   if (group_->state() != State::kActive) return return_type::ERROR;
   bool received = false;
   bool missing = false;
   bool expected_stop = true;
   for (std::size_t i = 0; i < joints_.size(); ++i) {
     get_command(joints_[i].command, targets_[i], true);
+    const bool stopping = std::exchange(joints_[i].stopping, false);
     if (std::isnan(targets_[i])) {
       missing = true;
-      expected_stop &= joints_[i].stopping;
+      expected_stop &= stopping;
     } else {
       received = true;
     }
@@ -294,8 +317,9 @@ return_type BoardSystem::write(const rclcpp::Time&, const rclcpp::Duration&) {
 }
 
 return_type BoardSystem::FinishCycle(const absl::Status& status) {
-  if (profile_mock_ && read_start_ != Clock::time_point{}) {
-    interval_us_ = pending_interval_us_;
+  if (pending_interval_us_) {
+    interval_us_ = *pending_interval_us_;
+    pending_interval_us_.reset();
     duration_us_ = Microseconds(Clock::now() - read_start_).count();
     ++cycles_;
     if (!status.ok())

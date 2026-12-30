@@ -245,7 +245,7 @@ class ControlLaunchTest(unittest.TestCase):
         ).command_interfaces
         return {i.name: i.is_claimed for i in interfaces}
 
-    def test_one_board_fault_withdraws_both_boards_from_the_shared_controller(self):
+    def start_two_boards(self):
         preset = self.root / "two_boards.pbtxt"
         preset.write_text(
             ARM.with_suffix(".pbtxt")
@@ -266,8 +266,9 @@ class ControlLaunchTest(unittest.TestCase):
             self.claims(), {"wrist/position": True, "elbow/position": True}
         )
         self.drive(commands, states, 0.5)
-        commands.publish(Float64MultiArray(data=[1e-100, 1.0]))
-        self.wait_for("exceeds native float range")
+        return commands, states
+
+    def check_boards_withdrawn(self):
         deadline = time.monotonic() + 4
         expected = {"joshua_board_1": "unconfigured", "joshua_board_2": "unconfigured"}
         while time.monotonic() < deadline:
@@ -287,7 +288,29 @@ class ControlLaunchTest(unittest.TestCase):
             ).ok
         )
 
-        for board in expected:
+        return expected
+
+    def test_removing_one_claimed_board_withdraws_the_other(self):
+        self.start_two_boards()
+        self.assertTrue(
+            self.call(
+                SetHardwareComponentState,
+                "set_hardware_component_state",
+                name="joshua_board_1",
+                target_state=State(id=State.PRIMARY_STATE_UNCONFIGURED),
+            ).ok,
+            self.log.read_text(),
+        )
+        self.check_boards_withdrawn()
+        self.assertEqual(
+            self.log.read_text().count("disarming after a controller peer fault"), 1
+        )
+
+    def test_one_board_fault_withdraws_both_boards_from_the_shared_controller(self):
+        commands, states = self.start_two_boards()
+        commands.publish(Float64MultiArray(data=[1e-100, 1.0]))
+        self.wait_for("exceeds native float range")
+        for board in self.check_boards_withdrawn():
             self.assertTrue(
                 self.call(
                     SetHardwareComponentState,

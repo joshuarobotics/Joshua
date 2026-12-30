@@ -12,7 +12,10 @@ def mock_timing_report(samples, diagnostics, log):
     samples = dict(samples)
     if terminal:
         cycle, interval, duration, rate = terminal.groups()
-        samples[int(cycle)] = (float(interval), float(duration))
+        interval = float(interval)
+        if cycle == "1" and interval == 0:
+            interval = None
+        samples[int(cycle)] = (interval, float(duration))
     else:
         rate = diagnostics["update_rate"]
     report = cycle_report(1e6 / float(rate), list(samples.values()))

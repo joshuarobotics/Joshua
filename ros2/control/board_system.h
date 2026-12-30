@@ -4,6 +4,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -61,9 +62,10 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   std::vector<Joint> joints_;
   std::vector<double> targets_;
   bool active_ = false;
+  bool start_prepared_ = false;
   bool profile_mock_ = false;
   std::chrono::steady_clock::time_point read_start_;
-  double pending_interval_us_ = 0;
+  std::optional<double> pending_interval_us_;
   double interval_us_ = 0;
   double duration_us_ = 0;
   double cycles_ = 0;

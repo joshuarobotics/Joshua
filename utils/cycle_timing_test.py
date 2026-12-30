@@ -22,6 +22,18 @@ class CycleTimingTest(unittest.TestCase):
             self.assertEqual(result[key]["p99"], 99)
             self.assertEqual(result[key]["max"], 100)
 
+    def test_first_duration_counts_without_an_interval(self):
+        first = cycle_report(10, [(None, 12)])
+        self.assertEqual(first["missed_deadlines"], 1)
+        self.assertEqual(first["duration_us"]["max"], 12)
+        self.assertIsNone(first["absolute_start_jitter_us"])
+        result = cycle_report(10, [(None, 12), (13, 2)])
+        self.assertEqual(result["samples"], 2)
+        self.assertEqual(result["absolute_start_jitter_us"]["mean"], 3)
+        self.assertEqual(result["skipped_periods"], 0)
+        with self.assertRaises(ValueError):
+            cycle_report(10, [(10, 1), (None, 2)])
+
     def test_invalid_measurements_cannot_look_like_success(self):
         for samples in ([], [(0, 1)], [(1, -1)], [(math.inf, 1)], [(1, math.nan)]):
             with self.assertRaises(ValueError):
