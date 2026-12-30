@@ -22,6 +22,8 @@ namespace launcher {
 
 // One launcher-thread owner for configuration, node jobs, and process groups.
 class NodeManager {
+  static constexpr auto kStartupTimeout = std::chrono::seconds(30);
+
  public:
   enum class State { kSpawning, kStarting, kRunning, kReady, kStopping, kExited, kFailed };
 
@@ -74,9 +76,10 @@ class NodeManager {
 
   absl::Status Initialize();
   absl::Status ConfigureObservation(const std::string& directory, const std::string& sensor);
-  absl::Status LaunchAllNodes();
+  absl::Status LaunchAllNodes(const std::string& control_model = {},
+                              const std::string& control_backend_dir = {});
   absl::Status StartProcess(const LaunchSpec& spec);
-  absl::Status AwaitReady(std::chrono::milliseconds timeout = std::chrono::seconds(30));
+  absl::Status AwaitReady(std::chrono::milliseconds timeout = kStartupTimeout);
   absl::Status PollNodes();
   // An optional finite job controls when its graph stops.
   absl::Status MonitorNodes(const std::string& completion_node = {});
@@ -116,6 +119,11 @@ class NodeManager {
   absl::StatusOr<LaunchSpec> BuildNodeLaunchSpec(ros2::node::NodeType type,
                                                  uint32_t id,
                                                  const std::string& name) const;
+  absl::StatusOr<std::string> PrepareLaunchInputs(const std::string& control_model,
+                                                  const std::string& control_backend_dir,
+                                                  LaunchSpec& manager,
+                                                  LaunchSpec& activate);
+  absl::Status AwaitReadyUntil(std::chrono::steady_clock::time_point deadline);
   absl::Status GetTopicsForNode(uint32_t id,
                                 std::vector<std::string>& publishers,
                                 std::vector<std::string>& subscribers);
@@ -131,10 +139,11 @@ class NodeManager {
   void PublishObservation(const std::string& phase) noexcept;
 
   pid_t owner_pid_ = -1;
-  struct sigaction old_interrupt_{};
-  struct sigaction old_terminate_{};
+  struct sigaction old_interrupt_ {};
+  struct sigaction old_terminate_ {};
   bool signal_handlers_installed_ = false;
   std::string config_path_;
+  std::string control_directory_;
   ::config::Config config_;
   std::unique_ptr<::config::Ros2NetworkEnvironment> network_;
   std::map<uint32_t, ros2::node::NodeType> identified_nodes_;

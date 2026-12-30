@@ -58,6 +58,35 @@ the remaining graph.
 For [shared board configurations](../../config/AGENTS.md#shared-board-runtime),
 NodeManager launches one `ros2/board_pubsub` process per configured node ID.
 
+## Coordinated joint control
+
+Pass `--control_model PATH` together with a preset declaring
+`robot.joint_control`. A missing model or backend fails before spawning any
+jobs. Existing presets without this field need neither. The launcher resolves
+`--control_backend_dir` (default `/usr/lib/joshua/control`) and checks two
+executables before launch. Use only a trusted installation.
+
+| Job | Backend invocation | Completion |
+| --- | --- | --- |
+| `joint_control` | `manager PRESET MODEL DIRECTORY` | Sends `R` on `JOSHUA_READY_FD` after mapping succeeds, before executing the long-lived Controller Manager |
+| `joint_control_startup` | `activate DIRECTORY` | Sends `R` on `JOSHUA_READY_FD` after controller admission and fresh feedback, then exits successfully |
+
+For coordinated control, NodeManager serializes the validated protobuf to
+`preset.pbtxt` and copies the resolved model to `model.urdf` in a private
+directory. The mapper, hardware plugin and other configured nodes receive
+the same preset. Relative paths inside the preset keep their launch working
+directory. Observation retains the original path. NodeManager removes the
+directory and generated files after shutdown. Launches without coordinated
+control continue to pass the original path to children.
+
+The first signal releases the remaining jobs to start. Hardware activation
+and feedback validation belong to the
+[backend](../../ros2/AGENTS.md#launch-coordinated-joint-control) and can
+still fail. Graph readiness requires the second signal and all other
+required jobs to pass their startup checks. Both stages share the 30-second
+deadline, rollback and process group rules. Passive observation counts both
+control jobs and retains the successful activation exit.
+
 ## Process ownership
 
 Each job is `launcher → guardian → application → descendants`. The existing

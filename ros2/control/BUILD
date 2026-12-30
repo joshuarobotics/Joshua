@@ -31,11 +31,19 @@ pkg_tar(
         ":joshua-ros2-control-smoke": "usr/bin/joshua-ros2-control-smoke",
         ":libjoshua_board_system.so": "opt/ros/jazzy/lib/libjoshua_board_system.so",
         ":plugin_manifest": "opt/ros/jazzy/share/joshua_control/package.xml",
+        ":map_joint_control": "usr/lib/joshua/control/map_joint_control",
+        "activate.py": "usr/lib/joshua/control/activate",
+        "manager.py": "usr/lib/joshua/control/manager",
         "joshua_control.xml": "opt/ros/jazzy/share/joshua_control/joshua_control.xml",
         "plugin_index": "opt/ros/jazzy/share/ament_index/resource_index/hardware_interface__pluginlib__plugin/joshua_control",
     },
     mode = "0644",
-    modes = {"usr/bin/joshua-ros2-control-smoke": "0755"},
+    modes = {
+        "usr/bin/joshua-ros2-control-smoke": "0755",
+        "usr/lib/joshua/control/map_joint_control": "0755",
+        "usr/lib/joshua/control/manager": "0755",
+        "usr/lib/joshua/control/activate": "0755",
+    },
 )
 
 pkg_deb(
@@ -52,6 +60,14 @@ pkg_deb(
         "ros-jazzy-hardware-interface (<< 5)",
         "ros-jazzy-pluginlib (>= 5)",
         "ros-jazzy-pluginlib (<< 6)",
+        "ros-jazzy-joint-state-broadcaster (>= 4)",
+        "ros-jazzy-joint-state-broadcaster (<< 5)",
+        "ros-jazzy-forward-command-controller (>= 4)",
+        "ros-jazzy-forward-command-controller (<< 5)",
+        "ros-jazzy-controller-manager-msgs",
+        "ros-jazzy-rclpy",
+        "ros-jazzy-sensor-msgs",
+        "ros-jazzy-std-msgs",
     ],
     description = "Joshua ROS 2 Jazzy board system and hardware discovery check",
     distribution = "noble",
@@ -73,18 +89,41 @@ cc_binary(
 )
 
 py_test(
+    name = "activate_test",
+    srcs = [
+        "activate.py",
+        "activate_test.py",
+    ],
+    deps = ["//ros2/utils:ros_python_paths_py"],
+)
+
+py_test(
+    name = "launch_test",
+    srcs = ["launch_test.py"],
+    args = [
+        "$(rootpath :ros2_control_pkg)",
+        "$(rootpath //launcher:joshua_main)",
+    ],
+    data = [
+        "testdata/arm.pbtxt",
+        "testdata/arm.urdf",
+        ":ros2_control_pkg",
+        "//launcher:joshua_main",
+    ],
+    deps = ["//ros2/utils:ros_python_paths_py"],
+)
+
+py_test(
     name = "package_metadata_test",
     srcs = ["package_metadata_test.py"],
     args = [
         "$(rootpath :ros2_control_pkg)",
-        "$(rootpath :map_joint_control)",
         "$(rootpath :installed_board_test)",
     ],
     data = [
         "testdata/arm.pbtxt",
         "testdata/arm.urdf",
         ":installed_board_test",
-        ":map_joint_control",
         ":ros2_control_pkg",
     ],
 )

@@ -37,6 +37,11 @@ The directory [contract](AGENTS.md) defines implementation boundaries.
 A normal launch can open physical devices and move motors. Follow the root
 [hardware authorization rules](../AGENTS.md#hardware-safety--read-this-first).
 
+For a preset with `robot.joint_control`, supply `--control_model PATH` and
+install the optional joint control backend. See the
+[Jazzy mock example](../ros2/AGENTS.md#launch-coordinated-joint-control).
+Presets without coordinated joints use the existing launcher command.
+
 ## Directory navigation
 
 - [node_manager/](node_manager/AGENTS.md)

@@ -12,6 +12,14 @@ REQUIRED = {
     "ros-jazzy-hardware-interface (<< 5)",
     "ros-jazzy-pluginlib (>= 5)",
     "ros-jazzy-pluginlib (<< 6)",
+    "ros-jazzy-joint-state-broadcaster (>= 4)",
+    "ros-jazzy-joint-state-broadcaster (<< 5)",
+    "ros-jazzy-forward-command-controller (>= 4)",
+    "ros-jazzy-forward-command-controller (<< 5)",
+    "ros-jazzy-controller-manager-msgs",
+    "ros-jazzy-rclpy",
+    "ros-jazzy-sensor-msgs",
+    "ros-jazzy-std-msgs",
 }
 
 
@@ -27,8 +35,9 @@ class PackageMetadataTest(unittest.TestCase):
             preset = arm.with_suffix(".pbtxt")
             output = root / "generated"
             subprocess.run(["dpkg-deb", "-x", sys.argv[1], root], check=True)
+            mapper = root / "usr/lib/joshua/control/map_joint_control"
             subprocess.run(
-                [sys.argv[2], preset, arm.with_suffix(".urdf"), output], check=True
+                [mapper, preset, arm.with_suffix(".urdf"), output], check=True
             )
             env = os.environ.copy()
             env["AMENT_PREFIX_PATH"] = (
@@ -36,7 +45,7 @@ class PackageMetadataTest(unittest.TestCase):
             )
             env["JOSHUA_CONTROL_CONFIG"] = str(preset)
             subprocess.run(
-                [Path(sys.argv[3]).absolute()], cwd=output, env=env, check=True
+                [Path(sys.argv[2]).absolute()], cwd=output, env=env, check=True
             )
 
     def test_deb_requires_supported_major_versions(self):

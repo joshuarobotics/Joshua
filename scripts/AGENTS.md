@@ -163,12 +163,17 @@ The tests also extract the Debian payload and use Jazzy Resource Manager
 to load, activate, command and read back a Joshua mock board.
 The same service builds `//ros2/control:ros2_control_pkg`. The script installs
 `dist/u24/<x86|arm64>/joshua-ros2-control.deb` into a fresh container from
-the same image with networking disabled and no host device mounts. Expect
+the same image with networking disabled and no host device mounts. It runs
+the installed mapper on the mock preset and URDF without Bazel runfiles. Expect
 `joshua-ros2-control-smoke` to print both the upstream mock and Joshua
 board library paths, then exit 1
 with a setup hint when the test supplies an ament index without the plugin.
-The test succeeds only when both checks pass. It provides no physical or
-control-loop evidence.
+The [launch test](../ros2/control/launch_test.py) uses the extracted package
+with the real launcher, Jazzy Controller Manager and standard controllers.
+It checks mock feedback, command delivery, conflicting interface claims,
+shutdown, startup failures and restart. See the
+[mock run](../ros2/AGENTS.md#launch-coordinated-joint-control).
+These checks provide no physical or real-time qualification.
 
 To build just the artifact, run
 `TARGET=//ros2/control:ros2_control_pkg docker compose run --rm build-control-u24-x86`

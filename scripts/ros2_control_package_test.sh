@@ -16,11 +16,18 @@ image=$(docker compose config --images "$service")
 package="$PWD/dist/u24/$arch/joshua-ros2-control.deb"
 
 docker run --rm --network none -i --mount "type=bind,src=$package,dst=/tmp/control.deb,readonly" \
+  --mount "type=bind,src=$PWD/ros2/control/testdata,dst=/tmp/testdata,readonly" \
   "$image" bash -seu -- "$expected" <<'TEST'
 test "$(dpkg-deb -f /tmp/control.deb Architecture)" = "$1"
 dpkg -i /tmp/control.deb
-dpkg-query -W ros-jazzy-{ros2-control,controller-manager,hardware-interface,pluginlib}
+dpkg-query -W ros-jazzy-{ros2-control,controller-manager,hardware-interface,pluginlib,joint-state-broadcaster,forward-command-controller}
+for executable in manager activate map_joint_control; do
+  test -x "/usr/lib/joshua/control/$executable"
+done
 test -x /opt/ros/jazzy/lib/controller_manager/ros2_control_node
+/usr/lib/joshua/control/map_joint_control /tmp/testdata/arm.pbtxt /tmp/testdata/arm.urdf /tmp/generated
+test -s /tmp/generated/robot.urdf
+test -s /tmp/generated/controllers.yaml
 loaded=$(joshua-ros2-control-smoke)
 echo "$loaded"
 grep -Fq 'Loaded mock_components/GenericSystem from /opt/ros/jazzy/lib/libmock_components.so' <<<"$loaded"

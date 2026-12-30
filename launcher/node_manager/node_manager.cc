@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -22,6 +23,7 @@
 #include "config/config_utils.h"
 #include "config/validation.h"
 #include "glog/logging.h"
+#include "google/protobuf/text_format.h"
 #include "launcher/node_manager/node_name.h"
 #include "utils/joshua_runtime.h"
 #include "utils/scope_exit.h"
@@ -168,13 +170,13 @@ bool IsExecutableAvailable(const std::string& exec_name) {
 
 std::string ResolveConfigPath(const std::string& path) {
   const auto absolute = std::filesystem::absolute(path);
-  if (std::filesystem::exists(absolute)) return absolute.lexically_normal().string();
+  if (std::filesystem::exists(absolute)) return absolute.string();
   const auto executable = GetSelfExecutablePath();
   if (!executable.empty()) {
     const auto packaged = std::filesystem::path(executable).parent_path() / path;
-    if (std::filesystem::exists(packaged)) return packaged.lexically_normal().string();
+    if (std::filesystem::exists(packaged)) return packaged.string();
   }
-  return absolute.lexically_normal().string();
+  return absolute.string();
 }
 
 void ExtractTopicsFromNode(const ros2::node::Node& node,
@@ -244,7 +246,7 @@ void CloseExcept(const std::array<int, 3>& keep, unsigned int limit) {
                                const std::array<int, 3>& keep,
                                unsigned int fd_limit) {
   CloseExcept(keep, fd_limit);
-  struct sigaction action{};
+  struct sigaction action {};
   sigemptyset(&action.sa_mask);
   action.sa_handler = ParentDied;
   if (setpgid(0, 0) < 0 || sigaction(SIGUSR2, &action, nullptr) < 0 ||
@@ -378,6 +380,11 @@ NodeManager::~NodeManager() {
       });
     }
     RestoreSignalHandlers();
+    if (!control_directory_.empty()) {
+      std::error_code error;
+      std::filesystem::remove_all(control_directory_, error);
+      if (error) LOG(WARNING) << "Control directory cleanup: " << error.message();
+    }
     if (active_manager == this) active_manager = nullptr;
   }
   for (auto& node : nodes_) CloseChannels(node);
@@ -395,7 +402,7 @@ void NodeManager::HandleSignal(int signal) noexcept {
 
 void NodeManager::InstallSignalHandlers() {
   stop_signal = 0;
-  struct sigaction action{};
+  struct sigaction action {};
   action.sa_handler = HandleSignal;
   sigemptyset(&action.sa_mask);
   if (sigaction(SIGINT, &action, &old_interrupt_) < 0)
@@ -471,7 +478,7 @@ void NodeManager::PublishObservation(const std::string& phase) noexcept {
       if (status.pid > 0 && !status.exited && !status.reaped)
         processes.push_back({status.pid, status.node_id, status.name, status.node_type});
     }
-    observation_->Tick(processes, identified_nodes_.size(), phase);
+    observation_->Tick(processes, nodes_.size(), phase);
   } catch (...) { /* Passive publication never owns runtime lifecycle. */
   }
 }
@@ -507,12 +514,12 @@ absl::StatusOr<NodeManager::LaunchSpec> NodeManager::BuildNodeLaunchSpec(
   if (const auto binary = ResolveNativeBinaryInBazelBin(executable);
       binary && IsExecutablePathValid(*binary)) {
     spec.executable = binary->string();
-    spec.arguments = {name, std::to_string(id), config_path_};
+    spec.arguments = {name, std::to_string(id)};
     ConfigureRunfiles(spec, *binary);
   } else if (const auto wrapper = ResolveRos2WrapperPath();
              wrapper && IsExecutablePathValid(*wrapper)) {
     spec.executable = wrapper->string();
-    spec.arguments = {executable, name, std::to_string(id), config_path_};
+    spec.arguments = {executable, name, std::to_string(id)};
   } else {
     return absl::NotFoundError("Cannot resolve executable for node " + name);
   }
@@ -522,7 +529,62 @@ absl::StatusOr<NodeManager::LaunchSpec> NodeManager::BuildNodeLaunchSpec(
   return spec;
 }
 
-absl::Status NodeManager::LaunchAllNodes() {
+absl::StatusOr<std::string> NodeManager::PrepareLaunchInputs(const std::string& control_model,
+                                                             const std::string& control_backend_dir,
+                                                             LaunchSpec& manager,
+                                                             LaunchSpec& activate) {
+  if (!config_.robot().has_joint_control()) {
+    if (!control_model.empty())
+      return absl::InvalidArgumentError("--control_model requires robot.joint_control");
+    return config_path_;
+  }
+  if (control_model.empty())
+    return absl::InvalidArgumentError("robot.joint_control requires --control_model");
+  const auto model = ResolveConfigPath(control_model);
+  if (!std::filesystem::is_regular_file(model))
+    return absl::NotFoundError("No control model available at " + model);
+  if (control_backend_dir.empty())
+    return absl::InvalidArgumentError("Missing joint control backend directory");
+  const auto backend = std::filesystem::absolute(control_backend_dir);
+  for (const auto* role : {"manager", "activate"}) {
+    const auto path = backend / role;
+    if (!std::filesystem::is_regular_file(path) || !IsExecutablePathValid(path))
+      return absl::NotFoundError("Joint control backend unavailable: " + path.string());
+  }
+  std::string contents;
+  if (!google::protobuf::TextFormat::PrintToString(config_, &contents))
+    return absl::InternalError("Cannot serialize the validated preset");
+  char pattern[] = "/tmp/joshua_control_XXXXXX";
+  if (!mkdtemp(pattern)) return absl::ErrnoToStatus(errno, "Create control directory");
+  joshua::ScopeExit cleanup([&] {
+    if (control_directory_ == pattern) return;
+    std::error_code ignored;
+    std::filesystem::remove_all(pattern, ignored);
+  });
+  const auto preset = std::string(pattern) + "/preset.pbtxt";
+  std::ofstream file(preset);
+  file << contents;
+  file.close();
+  if (!file) return absl::InternalError("Cannot save the validated preset");
+  const auto model_copy = std::string(pattern) + "/model.urdf";
+  std::error_code error;
+  std::filesystem::copy_file(model, model_copy, error);
+  if (error) return absl::InternalError("Cannot snapshot control model: " + error.message());
+  control_directory_ = pattern;
+  manager.name = "joint_control";
+  manager.node_type = "manager";
+  manager.executable = (backend / "manager").string();
+  manager.arguments = {preset, model_copy, control_directory_};
+  activate.name = "joint_control_startup";
+  activate.node_type = "activate";
+  activate.executable = (backend / "activate").string();
+  activate.arguments = {control_directory_};
+  activate.allow_completion = true;
+  return preset;
+}
+
+absl::Status NodeManager::LaunchAllNodes(const std::string& control_model,
+                                         const std::string& control_backend_dir) {
   ABSL_RETURN_IF_ERROR(CheckOwner());
   if (!initialized_)
     return absl::FailedPreconditionError("Initialize the node graph before launch");
@@ -534,21 +596,30 @@ absl::Status NodeManager::LaunchAllNodes() {
     ABSL_RETURN_IF_ERROR(GetTopicsForNode(id, spec.publish_topics, spec.subscribe_topics));
     specs.push_back(std::move(spec));
   }
+  LaunchSpec manager;
+  LaunchSpec activate;
+  ABSL_ASSIGN_OR_RETURN(auto preset,
+                        PrepareLaunchInputs(control_model, control_backend_dir, manager, activate));
+  for (auto& spec : specs) spec.arguments.push_back(preset);
+  if (config_.robot().has_joint_control()) specs.push_back(std::move(activate));
   if (specs.empty()) return absl::InvalidArgumentError("No nodes configured");
   graph_started_ = true;
-  for (const auto& spec : specs) {
-    const auto status = StartProcess(spec);
-    if (!status.ok()) {
-      Shutdown().IgnoreError();
-      return status;
-    }
+  const auto deadline = SteadyClock::now() + kStartupTimeout;
+  absl::Status status;
+  if (config_.robot().has_joint_control()) {
+    status = StartProcess(manager);
+    if (status.ok()) status = AwaitReadyUntil(deadline);
   }
-  const auto status = AwaitReady();
+  for (const auto& spec : specs) {
+    if (!status.ok()) break;
+    status = StartProcess(spec);
+  }
+  if (status.ok()) status = AwaitReadyUntil(deadline);
   if (!status.ok()) {
     Shutdown().IgnoreError();
     return status;
   }
-  LOG(INFO) << "Node startup checks completed for " << specs.size() << " processes";
+  LOG(INFO) << "Node startup checks completed for " << nodes_.size() << " processes";
   return absl::OkStatus();
 }
 
@@ -611,7 +682,7 @@ absl::Status NodeManager::SpawnProcess(NodeRecord& node) {
   argv.push_back(nullptr);
   std::array<int, 3> keep{event_write, error_write, ready_write};
   std::sort(keep.begin(), keep.end());
-  struct rlimit limit{};
+  struct rlimit limit {};
   if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return absl::ErrnoToStatus(errno, "Descriptor limit");
   const pid_t owner = getpid();
   const pid_t guardian = fork();
@@ -801,7 +872,10 @@ void NodeManager::CloseChannels(NodeRecord& node) noexcept {
 absl::Status NodeManager::AwaitReady(std::chrono::milliseconds timeout) {
   ABSL_RETURN_IF_ERROR(CheckOwner());
   if (timeout.count() < 0) return absl::InvalidArgumentError("Negative readiness timeout");
-  const auto deadline = SteadyClock::now() + timeout;
+  return AwaitReadyUntil(SteadyClock::now() + timeout);
+}
+
+absl::Status NodeManager::AwaitReadyUntil(SteadyClock::time_point deadline) {
   for (;;) {
     if (ShutdownRequested()) return absl::CancelledError("Startup interrupted");
     ABSL_RETURN_IF_ERROR(PollNodes());

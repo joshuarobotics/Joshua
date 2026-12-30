@@ -164,7 +164,71 @@ without issuing idle targets or shutting down unrelated boards.
 
 Run `./scripts/ros2_control_package_test.sh` for the parser, fake bus and
 packaged Resource Manager tests. These synchronous calls provide no
-deadline, watchdog, physical stop guarantee or controller orchestration.
+deadline, watchdog or physical stop guarantee.
+
+## Launch coordinated joint control
+
+Build the [optional Jazzy package](../scripts/AGENTS.md#jazzy-control-package)
+and run this two-joint mock inside the matching image. The installation
+lasts for this container only. Use a separate ROS domain for each robot.
+
+```bash
+TARGET=//ros2/control:ros2_control_pkg docker compose run --rm build-control-u24-x86
+docker compose run --rm build-control-u24-x86 bash -ec '
+  dpkg -i dist/u24/x86/joshua-ros2-control.deb
+  bazel run --config=u24 --config=x86-base \
+    --@rules_python//python/config_settings:python_version=3.12 \
+    //launcher:joshua_main -- \
+    --config /workspace/ros2/control/testdata/arm.pbtxt \
+    --control_model /workspace/ros2/control/testdata/arm.urdf'
+```
+
+[NodeManager](../launcher/node_manager/AGENTS.md#coordinated-joint-control)
+supervises both processes. [The manager command](control/manager.py)
+reserves one Joshua Controller Manager per ROS domain in the local Linux
+network namespace. It binds an abstract Unix socket before mapping and
+passes the descriptor through `exec`. The socket carries no traffic and
+the kernel releases the name on exit, including after a crash. This blocks
+concurrent local launches even before ROS discovery sees the first manager.
+
+The manager uses NodeManager's private copies of the validated preset and model to
+generate the description and controller parameters. It exports that same
+preset as `JOSHUA_CONTROL_CONFIG` for BoardSystem. The first readiness
+signal confirms mapping and releases the other jobs before the manager
+executes Jazzy's `ros2_control_node`. Hardware activation is still pending.
+The upstream Controller Manager owns
+read/update/write scheduling at the requested rate. Its steady clock runs
+independently of Joshua's RobotTime. ROS joint-state stamps stay in the ROS
+clock domain. These clocks provide no cross-domain timing guarantee.
+
+[Startup](control/activate.py) waits for the manager to subscribe on a
+per-launch topic and checks that exactly one `/controller_manager` is
+visible before publishing the generated description. External managers and
+other network namespaces do not share the reservation. Discovery is
+asynchronous, so use separate ROS domains for separate robots.
+It activates the joint state broadcaster first and waits
+for a complete, finite position sample on `/joint_states` with the expected
+joint names and a single broadcaster. From that point, invalid feedback
+or a reception gap longer than three configured update periods or 100 ms,
+whichever is greater, fails startup and triggers graph rollback. The floor
+allows for local service and callback scheduling at high rates. The helper
+uses monotonic receipt time so a paused or jumping ROS clock cannot extend
+this deadline. It waits for another valid sample after configuration, just
+before the strict position controller switch, and again after success.
+Only then does it send the second readiness signal to NodeManager and exit.
+This measures callback reception during startup. It cannot verify when the
+device acquired the data or monitor feedback after the helper exits.
+
+Send `std_msgs/msg/Float64MultiArray` positions in radians to
+`/position_controller/commands` in preset order. The mock order is wrist,
+then elbow. Keep one joint state broadcaster in the domain.
+The forward controller can repeat a target while active.
+This startup check provides no command timeout.
+
+The mock is the tested configuration. A physical preset can enable torque
+during hardware activation, before the first broadcast. Follow the
+[hardware rules](../AGENTS.md#hardware-safety--read-this-first). The offline
+vendor test double has no runtime binding here.
 
 ## Component source layout and shared utilities
 
