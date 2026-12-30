@@ -8,7 +8,7 @@
 #include <string>
 #include <thread>
 
-#include "robot/action/motors/drivers/sts3215_units.h"
+#include "robot/action/motors/position_units.h"
 #include "utils/status_macros.h"
 
 namespace robot::action {
@@ -81,14 +81,15 @@ absl::Status Sts3215Driver::SetAction(const robot::action::ActionPacket& action_
       if (command.has_effort())
         return absl::UnimplementedError(
             "STS3215 driver has no effort control; use presets for torque enable/disable");
-      const double ticks = radians ? Sts3215RadiansToTicks(command.position()) : command.position();
+      const double ticks =
+          radians ? kSts3215Ticks.FromRadians(command.position()) : command.position();
       for (double value : {ticks, command.velocity(), command.effort()}) {
         if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max() ||
             (value != 0 && static_cast<float>(value) == 0))
           return absl::OutOfRangeError("STS3215 joint value exceeds native float range");
       }
       const auto limit = [radians](double native) {
-        return radians ? Sts3215TicksToRadians(native) : native;
+        return radians ? kSts3215Ticks.ToRadians(native) : native;
       };
       if (command.has_position() && (command.position() < limit(operational_lower_limit_) ||
                                      command.position() > limit(operational_upper_limit_)))

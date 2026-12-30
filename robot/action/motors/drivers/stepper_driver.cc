@@ -6,6 +6,8 @@
 #include <limits>
 #include <string>
 
+#include "robot/action/motors/position_units.h"
+
 namespace robot::action {
 
 StepperDriver::StepperDriver(std::shared_ptr<robot::board::BoardChannel> channel,
@@ -81,7 +83,7 @@ absl::Status StepperDriver::SetAction(const robot::action::ActionPacket& action_
       }
       if (command.position_encoding() == JointCommand::POSITION_SI) {
         if (command.has_position()) {
-          command.set_position(command.position() * (180.0 / 3.14159265358979323846));
+          command.set_position(kDegrees.FromRadians(command.position()));
           command.set_position_encoding(JointCommand::POSITION_NATIVE);
         }
       } else if (command.position_encoding() != JointCommand::POSITION_NATIVE) {

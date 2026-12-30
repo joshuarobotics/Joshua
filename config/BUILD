@@ -22,7 +22,7 @@ cc_library(
     deps = [
         "//config/proto:config_cc_proto",
         "//config/proto:physical_layout_cc_proto",
-        "//robot/action/motors/drivers:sts3215_units",
+        "//robot/action/motors:position_units",
         "//robot/board/factory:board_resolver",
         "//robot/board/factory:motor_channel_validation",
         "//robot/board/feetech_bus:feetech_bus_config",

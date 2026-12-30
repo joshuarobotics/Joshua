@@ -221,6 +221,27 @@ TEST(StepperDriverTest, TeardownPrioritizesDisableFailureWhenBothCommandsFail) {
   EXPECT_EQ(channel->disable_calls_, 1);
 }
 
+TEST(StepperDriverTest, RadiansAndNativeDegreesApplyConfiguredGearingOnce) {
+  auto channel = std::make_shared<RecordingChannel>();
+  auto actuator = MakeStepperActuator();
+  actuator.mutable_stepper_config()->set_steps_per_degree(8);
+  actuator.mutable_stepper_config()->set_gear_ratio(2.5f);
+  StepperDriver driver(channel, actuator);
+  ASSERT_TRUE(driver.Init().ok());
+  ActionPacket packet;
+  auto* joint = packet.mutable_joint();
+  joint->set_joint_name("stepper_1");
+  joint->set_position_encoding(JointCommand::POSITION_SI);
+  joint->set_position(-3.14159265358979323846 / 8);
+  ASSERT_TRUE(driver.SetAction(packet).ok());
+  EXPECT_EQ(channel->last_value_, -450);
+  joint->set_position_encoding(JointCommand::POSITION_NATIVE);
+  joint->set_position(-22.5);
+  ASSERT_TRUE(driver.SetAction(packet).ok());
+  EXPECT_EQ(channel->last_value_, -450);
+  EXPECT_EQ(channel->set_target_calls_, 2);
+}
+
 TEST(StepperDriverTest, JointCommandConvertsPositionAndRejectsUnsupportedFieldsBeforeWrites) {
   auto channel = std::make_shared<RecordingChannel>();
   StepperDriver driver(channel, MakeStepperActuator());

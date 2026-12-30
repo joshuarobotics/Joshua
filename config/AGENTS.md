@@ -513,7 +513,7 @@ mapped bus, even through a serial alias. Several joints can share one board.
   Native move speed is a device setting, never a velocity command interface.
 - Supply strictly increasing operational limits in whole ticks from 0 to
   4095. Both physical limits zero means unspecified. If supplied they must
-  contain the operational range. The [shared motor conversion](../robot/action/motors/drivers/sts3215_units.h)
+  contain the operational range. The [STS3215 scale](../robot/action/motors/position_units.h)
   uses 4096 ticks per revolution with zero ticks at zero radians.
 - By default Joshua owns the board. `vendor_boards` assigns each named
   physical bus exclusively to an external implementation. The backend must

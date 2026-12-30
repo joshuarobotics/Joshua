@@ -13,7 +13,7 @@
 
 #include "absl/strings/str_cat.h"
 #include "re2/re2.h"
-#include "robot/action/motors/drivers/sts3215_units.h"
+#include "robot/action/motors/position_units.h"
 #include "robot/board/factory/board_resolver.h"
 #include "robot/board/factory/motor_channel_validation.h"
 #include "robot/board/feetech_bus/feetech_bus_config.h"
@@ -934,8 +934,8 @@ absl::StatusOr<JointLimitsByName> ValidateAndResolveJointLimits(const Config& co
     if (link.joint_type() != KinematicLink::REVOLUTE)
       return absl::InvalidArgumentError("Joint " + name + " requires a revolute model in radians");
     const JointPositionLimits range{
-        robot::action::Sts3215TicksToRadians(joint.operational_lower_limit()),
-        robot::action::Sts3215TicksToRadians(joint.operational_upper_limit())};
+        robot::action::kSts3215Ticks.ToRadians(joint.operational_lower_limit()),
+        robot::action::kSts3215Ticks.ToRadians(joint.operational_upper_limit())};
     if (!std::isfinite(link.lower_limit()) || !std::isfinite(link.upper_limit()) ||
         range.lower_rad < link.lower_limit() || range.upper_rad > link.upper_limit())
       return absl::InvalidArgumentError("Operational limits exceed model bounds for joint " + name);
