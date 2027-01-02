@@ -149,3 +149,9 @@ pip.parse(
     requirements_lock = "//:requirements_video.lock",
 )
 use_repo(pip, "joshua_pip_video", "joshua_pip_video_312")
+pip.parse(
+    hub_name = "joshua_pip_openusd",
+    python_version = "3.12",
+    requirements_lock = "//tools/model:requirements.lock",
+)
+use_repo(pip, "joshua_pip_openusd")

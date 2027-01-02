@@ -151,6 +151,38 @@ class ControlLaunchTest(unittest.TestCase):
         else:
             self.fail(self.log.read_text())
 
+    def test_prepared_usd_model_drives_mock_arm(self):
+        prepared = self.root / "prepared.urdf"
+        converter = [sys.argv[3], sys.argv[4], prepared]
+        subprocess.run(converter, check=True)
+        model = self.root / "arm.urdf"
+        subprocess.run([*converter, "--stage", model], check=True)
+        unsupported = self.root / "unsupported.urdf"
+        unsupported.write_text(
+            model.read_text().replace('version="1.0"', 'version="1.2"')
+        )
+        result = subprocess.run(
+            [
+                self.backend / "map_joint_control",
+                ARM.with_suffix(".pbtxt"),
+                unsupported,
+                self.root / "rejected",
+            ],
+            env=self.env,
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("version", result.stderr)
+        self.assertFalse((self.root / "rejected").exists())
+        states = self.observe_states()
+        commands = self.node.create_publisher(
+            Float64MultiArray, "/position_controller/commands", 1
+        )
+        self.start(model=model)
+        self.wait_for("Node startup checks completed")
+        self.drive(commands, states, 0.5)
+
     def test_full_loop_claims_shutdown_and_restart(self):
         states = self.observe_states(depth=1)
         commands = self.node.create_publisher(
