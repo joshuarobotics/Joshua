@@ -106,6 +106,66 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(wrist.get("type"), "fixed")
         self.assertIsNone(wrist.find("limit"))
 
+    def test_child_frame_accepts_both_identity_signs_only(self):
+        self.prepare()
+        for rotation, error in (
+            ("(1,0,0,0)", None),
+            ("(-1,0,0,0)", None),
+            ("(0,1,0,0)", "wrist.*child frame"),
+            ("(0,0,0,0)", "wrist.*child frame"),
+        ):
+            with self.subTest(rotation=rotation):
+                source = ARM.replace(
+                    "</mock_arm/hand>",
+                    f"</mock_arm/hand>\n quatf physics:localRot1 = {rotation}",
+                )
+                self.prepare(source, "--check", error=error)
+
+    def test_external_joints_cannot_constrain_robot_links(self):
+        external = """
+def PhysicsFixedJoint "lock" {
+    rel physics:body0 = </other/base>
+    rel physics:body1 = </other/hand>
+}
+"""
+        self.prepare(ARM + external)
+        for body in ("base", "hand"):
+            with self.subTest(body=body):
+                destination = self.model.with_name(body + ".urdf")
+                source = ARM + external.replace(f"/other/{body}", f"/mock_arm/{body}")
+                self.prepare(
+                    source, "--stage", destination, error="/lock.*external joint"
+                )
+                self.assertFalse(destination.exists())
+
+    def test_unresolved_link_and_ancestor_transforms(self):
+        missing = 'uniform token[] xformOpOrder = ["xformOp:translate"]'
+        self.prepare()
+        visual = 'def Cube "visual" {\n' + missing + "\n}"
+        self.prepare(ARM.replace(") {}", ") {\n" + visual + "\n}", 1), "--check")
+        for source, prim in (
+            (ARM.replace(") {}", ") {\n" + missing + "\n}", 1), "base"),
+            (
+                ARM.replace('def Xform "base"', missing + '\n def Xform "base"'),
+                "mock_arm",
+            ),
+        ):
+            with self.subTest(prim=prim):
+                self.prepare(source, "--check", error=prim + ".*unresolved.*translate")
+
+    def test_reset_and_inverse_transform_ops(self):
+        source = ARM.replace(
+            ") {}",
+            """) {
+                double3 xformOp:translate:pivot = (1, 2, 3)
+                uniform token[] xformOpOrder = ["!resetXformStack!",
+                    "xformOp:translate:pivot", "!invert!xformOp:translate:pivot"]
+            }""",
+            1,
+        )
+        self.prepare()
+        self.prepare(source, "--check")
+
     def test_single_transform_sample_is_not_a_static_frame(self):
         source = ARM.replace(
             ") {}",

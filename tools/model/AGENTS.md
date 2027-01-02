@@ -63,14 +63,17 @@ docker compose run --rm build-control-u24-x86 bash -ec '
 
 - Use one default prim with `PhysicsArticulationRootAPI`, explicit Z up and
   a finite positive `metersPerUnit`. The tool uses the composed default
-  configuration. Flatten instances first. Use static rigid transforms.
+  configuration. Flatten instances first. Every transform operation on a link
+  or its inherited frame must resolve to a static value.
 - Each enabled rigid body supplies one link. Link names and joint names must
   each be unique within the robot. Names come from the prim, without its
-  parent path. Use one connected tree. The root link defines the base frame.
+  parent path. Use one connected tree. Declare every joint that targets the
+  robot under its default prim. The root link defines the base frame.
   Stage placement, visuals, collisions, inertias and dynamics stay in USD.
 - Use enabled fixed or bounded revolute joints. Bind `physics:body0` to
   the parent and `physics:body1` to the child directly. The child frame must
-  coincide with the joint frame. The parent anchor and rotation must agree
+  coincide with the joint frame. Either quaternion sign represents the same
+  identity rotation. The parent anchor and rotation must agree
   with the authored zero pose. Translations become meters and rotations
   become URDF roll, pitch and yaw in radians.
 - Revolute axes use X, Y or Z in the joint frame. USD lower and upper limits

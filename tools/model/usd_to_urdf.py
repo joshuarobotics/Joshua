@@ -66,7 +66,7 @@ def write_origin(element, joint, parent, child, meters):
     )
     require(
         joint.GetLocalPos1Attr().Get() == Gf.Vec3f(0)
-        and joint.GetLocalRot1Attr().Get() == Gf.Quatf.GetIdentity(),
+        and joint.GetLocalRot1Attr().Get() in (Gf.Quatf(1), Gf.Quatf(-1)),
         prim,
         "joint must coincide with child frame",
     )
@@ -133,6 +133,39 @@ def write_joint(robot, prim, links, parents, meters):
         write_limits(element, prim)
 
 
+def validate_external_joint(prim, root_path):
+    for field in ("physics:body0", "physics:body1"):
+        rel = prim.GetRelationship(field)
+        if rel:
+            for target in rel.GetForwardedTargets():
+                require(
+                    not target.HasPrefix(root_path),
+                    prim,
+                    f"external joint targets {target}",
+                )
+
+
+def validate_link_transforms(prim, checked):
+    while prim and prim not in checked:
+        checked.add(prim)
+        xform = UsdGeom.Xformable(prim)
+        if xform:
+            ops = {op.GetOpName(): op.GetAttr() for op in xform.GetOrderedXformOps()}
+            for name in reversed(xform.GetXformOpOrderAttr().Get() or []):
+                if name == "!resetXformStack!":
+                    return
+                attr = ops.get(name)
+                require(
+                    not attr or not attr.GetNumTimeSamples(), prim, "animated transform"
+                )
+                require(
+                    attr and attr.Get() is not None and not attr.GetConnections(),
+                    prim,
+                    f"unresolved transform {name}",
+                )
+        prim = prim.GetParent()
+
+
 def convert(stage):
     root = stage.GetDefaultPrim()
     if not root or not root.HasAPI(UsdPhysics.ArticulationRootAPI):
@@ -156,7 +189,12 @@ def convert(stage):
     joints = {}
     names = set()
     cache = UsdGeom.XformCache()
-    for prim in Usd.PrimRange(root):
+    checked_frames = set()
+    root_path = root.GetPath()
+    for prim in stage.Traverse():
+        if not prim.GetPath().HasPrefix(root_path):
+            validate_external_joint(prim, root_path)
+            continue
         require(not prim.IsInstance(), prim, "instances are unsupported")
         require(
             prim == root or not prim.HasAPI(UsdPhysics.ArticulationRootAPI),
@@ -167,10 +205,8 @@ def convert(stage):
             require(prim.GetName() not in joints, prim, "duplicate joint name")
             joints[prim.GetName()] = prim
             continue
-        xform = UsdGeom.Xformable(prim)
-        if xform:
-            require(not xform.GetTimeSamples(), prim, "animated transform")
         if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+            validate_link_transforms(prim, checked_frames)
             require(prim.GetName() not in names, prim, "duplicate link name")
             enabled = UsdPhysics.RigidBodyAPI(prim).GetRigidBodyEnabledAttr()
             require(
