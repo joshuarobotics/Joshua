@@ -1,0 +1,117 @@
+#usda 1.0
+(
+    defaultPrim = "dual_arm"
+    metersPerUnit = 0.01
+    upAxis = "Z"
+)
+
+def Xform "dual_arm" (prepend apiSchemas = ["PhysicsArticulationRootAPI"])
+{
+    def Xform "base" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {}
+
+    def Xform "left_upper" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        double3 xformOp:translate = (0, 15, 10)
+        double xformOp:rotateZ = 90
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]
+    }
+
+    def Xform "left_lower" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        double3 xformOp:translate = (0, 35, 10)
+        double xformOp:rotateZ = 90
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]
+    }
+
+    def Xform "left_tip" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        double3 xformOp:translate = (0, 45, 10)
+        double xformOp:rotateZ = 90
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]
+    }
+
+    def PhysicsRevoluteJoint "left_shoulder"
+    {
+        rel physics:body0 = </dual_arm/base>
+        rel physics:body1 = </dual_arm/left_upper>
+        float3 physics:localPos0 = (0, 15, 10)
+        quatf physics:localRot0 = (0.70710678, 0, 0, 0.70710678)
+        uniform token physics:axis = "Z"
+        float physics:lowerLimit = -15
+        float physics:upperLimit = 180
+        custom double urdf:limit:effort = 2
+        custom double urdf:limit:velocity = 1.5
+    }
+
+    def PhysicsRevoluteJoint "left_elbow"
+    {
+        rel physics:body0 = </dual_arm/left_upper>
+        rel physics:body1 = </dual_arm/left_lower>
+        float3 physics:localPos0 = (20, 0, 0)
+        uniform token physics:axis = "Y"
+        float physics:lowerLimit = 0
+        float physics:upperLimit = 90
+        custom double urdf:limit:effort = 1
+        custom double urdf:limit:velocity = 2
+    }
+
+    def PhysicsFixedJoint "left_tool"
+    {
+        rel physics:body0 = </dual_arm/left_lower>
+        rel physics:body1 = </dual_arm/left_tip>
+        float3 physics:localPos0 = (10, 0, 0)
+    }
+
+    def Xform "right_upper" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        double3 xformOp:translate = (0, -15, 10)
+        double xformOp:rotateZ = -90
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]
+    }
+
+    def Xform "right_lower" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        double3 xformOp:translate = (0, -35, 10)
+        double xformOp:rotateZ = -90
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]
+    }
+
+    def Xform "right_tip" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        double3 xformOp:translate = (0, -45, 10)
+        double xformOp:rotateZ = -90
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]
+    }
+
+    def PhysicsRevoluteJoint "right_shoulder"
+    {
+        rel physics:body0 = </dual_arm/base>
+        rel physics:body1 = </dual_arm/right_upper>
+        float3 physics:localPos0 = (0, -15, 10)
+        quatf physics:localRot0 = (0.70710678, 0, 0, -0.70710678)
+        uniform token physics:axis = "Z"
+        float physics:lowerLimit = -15
+        float physics:upperLimit = 180
+        custom double urdf:limit:effort = 2
+        custom double urdf:limit:velocity = 1.5
+    }
+
+    def PhysicsRevoluteJoint "right_elbow"
+    {
+        rel physics:body0 = </dual_arm/right_upper>
+        rel physics:body1 = </dual_arm/right_lower>
+        float3 physics:localPos0 = (20, 0, 0)
+        uniform token physics:axis = "Y"
+        float physics:lowerLimit = 0
+        float physics:upperLimit = 90
+        custom double urdf:limit:effort = 1
+        custom double urdf:limit:velocity = 2
+    }
+
+    def PhysicsFixedJoint "right_tool"
+    {
+        rel physics:body0 = </dual_arm/right_lower>
+        rel physics:body1 = </dual_arm/right_tip>
+        float3 physics:localPos0 = (10, 0, 0)
+    }
+}

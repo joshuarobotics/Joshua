@@ -1,11 +1,15 @@
+import hashlib
+import json
 import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from zipfile import ZipFile, ZipInfo, sizeFileHeader
 
 ARM = Path("tools/model/testdata/arm.usda").read_text()
 
@@ -16,6 +20,7 @@ class ModelTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.source = Path(directory.name) / "arm.usda"
         self.model = self.source.with_suffix(".urdf")
+        self.manifest = self.model.with_suffix(".urdf.json")
 
     def prepare(self, source=ARM, *args, error=None):
         self.source.write_text(source)
@@ -145,6 +150,7 @@ class ModelTest(unittest.TestCase):
 
     def test_child_frame_accepts_both_identity_signs_only(self):
         self.prepare()
+        expected = self.model.read_bytes()
         for rotation, error in (
             ("(1,0,0,0)", None),
             ("(-1,0,0,0)", None),
@@ -156,7 +162,10 @@ class ModelTest(unittest.TestCase):
                     "</mock_arm/hand>",
                     f"</mock_arm/hand>\n quatf physics:localRot1 = {rotation}",
                 )
-                self.prepare(source, "--check", error=error)
+                self.model = self.source.with_name(rotation + ".urdf")
+                self.prepare(source, error=error)
+                if error is None:
+                    self.assertEqual(self.model.read_bytes(), expected)
 
     def test_external_joints_cannot_constrain_robot_links(self):
         external = """
@@ -205,9 +214,8 @@ def Xform "external" (
 
     def test_unresolved_link_and_ancestor_transforms(self):
         missing = 'uniform token[] xformOpOrder = ["xformOp:translate"]'
-        self.prepare()
         visual = 'def Cube "visual" {\n' + missing + "\n}"
-        self.prepare(ARM.replace(") {}", ") {\n" + visual + "\n}", 1), "--check")
+        self.prepare(ARM.replace(") {}", ") {\n" + visual + "\n}", 1))
         for source, prim in (
             (ARM.replace(") {}", ") {\n" + missing + "\n}", 1), "base"),
             (
@@ -264,7 +272,7 @@ def Xform "external" (
             }""",
             1,
         )
-        self.prepare()
+        self.prepare(source)
         self.prepare(source, "--check")
 
     def test_single_transform_sample_is_not_a_static_frame(self):
@@ -393,6 +401,166 @@ def Xform "external" (
         self.model.write_bytes(b"edited")
         self.assertEqual(destination.read_bytes(), exported)
 
+    def test_stage_rechecks_layers_assets_variants_and_exporter_settings(self):
+        layer = self.source.with_name("hand.usda")
+        mesh = self.source.with_name("surface.png")
+        mesh.write_bytes(b"first")
+        shape = """#usda 1.0
+def Xform "hand" {
+    def Sphere "collision" (prepend apiSchemas = ["PhysicsCollisionAPI"]) {
+        double radius = 1
+        custom asset texture = @surface.png@
+    }
+}
+"""
+        layer.write_text(shape)
+        source = ARM.replace(
+            'def Xform "hand" (',
+            """def Xform "hand" (
+        prepend references = @hand.usda@</hand>
+        prepend variantSets = "finish"
+        variants = {string finish = "red"}""",
+        ).replace(
+            ') {}\n\n    def PhysicsRevoluteJoint "elbow"',
+            ''') {
+        variantSet "finish" = { "red" {} "blue" {} }
+    }
+    def PhysicsRevoluteJoint "elbow"''',
+        )
+        self.prepare(source)
+        self.prepare(source, "--check")
+        data = json.loads(self.manifest.read_bytes())
+        self.assertEqual(data["root"], "/mock_arm")
+        self.assertEqual(data["variants"]["/mock_arm/hand"], {"finish": "red"})
+        self.assertEqual(set(data["layers"]), {"arm.usda", "hand.usda"})
+        self.assertEqual(
+            data["assets"]["surface.png"], hashlib.sha256(b"first").hexdigest()
+        )
+        self.assertEqual(
+            data["urdf_sha256"], hashlib.sha256(self.model.read_bytes()).hexdigest()
+        )
+        self.assertEqual(data["exported_meshes"], {})
+        destination = self.model.with_name("deploy.urdf")
+        layer.write_text(shape.replace("radius = 1", "radius = 2"))
+        self.prepare(source, "--stage", destination, error="stale.*layers.*hand.usda")
+        layer.write_text(shape)
+        mesh.write_bytes(b"second")
+        self.prepare(source, "--stage", destination, error="stale.*assets.*surface.png")
+        mesh.write_bytes(b"first")
+        self.prepare(
+            source.replace('= "red"', '= "blue"'), "--stage", destination, error="stale"
+        )
+        data["settings"]["urdf_version"] = "1.2"
+        self.manifest.write_text(json.dumps(data))
+        self.prepare(source, "--stage", destination, error="stale.*settings")
+        self.assertFalse(destination.exists())
+        self.manifest.write_text("{}")
+        self.prepare(source, "--stage", destination, error="invalid manifest")
+        self.manifest.unlink()
+        self.prepare(source, "--stage", destination, error="No such file")
+        self.assertFalse(destination.exists())
+
+    def test_nested_reference_uses_the_stage_search_path(self):
+        root = self.source.parent
+        (root / "nested").mkdir()
+        (root / "nested/hand.usda").write_text(
+            """#usda 1.0
+def Xform "hand" {
+    def "collision" (prepend references = @collision.usda@</collision>) {}
+}
+"""
+        )
+        collision = root / "collision.usda"
+        shape = '#usda 1.0\ndef Sphere "collision" {\n double radius = 1\n}'
+        collision.write_text(shape)
+        source = ARM.replace(
+            'def Xform "hand" (',
+            'def Xform "hand" (\n prepend references = @nested/hand.usda@</hand>',
+        )
+        self.prepare(source)
+        self.prepare(source, "--check")
+        collision.write_text(shape.replace("radius = 1", "radius = 2"))
+        destination = root / "deploy.urdf"
+        self.prepare(source, "--stage", destination, error="stale.*collision.usda")
+        self.assertFalse(destination.exists())
+
+    def test_overridden_asset_expressions_cannot_hide_a_dependency(self):
+        root = self.source.parent
+        source = ARM.replace(
+            'upAxis = "Z"',
+            'upAxis = "Z"\n expressionVariables = {string SHAPE = "selected.usda"}',
+        ).replace(
+            'def Xform "hand" (',
+            'def Xform "hand" (\n prepend references = @hand.usda@</hand>',
+        )
+        for name in ("default.usda", "selected.usda"):
+            (root / name).write_text('#usda 1.0\ndef Sphere "collision" {}')
+        for dependency in (
+            'def "collision" (prepend references = @`"${SHAPE}"`@</collision>) {}',
+            'custom asset shape = @`"${SHAPE}"`@',
+        ):
+            with self.subTest(dependency=dependency):
+                (root / "hand.usda").write_text(
+                    '#usda 1.0\n(expressionVariables = {string SHAPE = "default.usda"})'
+                    '\ndef Xform "hand" {\n' + dependency + "\n}"
+                )
+                self.prepare(source, error="hand.usda.*expression")
+                self.assertFalse(self.model.exists())
+                self.assertFalse(self.manifest.exists())
+
+    def test_package_member_changes_invalidate_the_archive(self):
+        root = self.source.parent
+        package = root / "hand.usdz"
+
+        def write_package(texture):
+            hand = (
+                b'#usda 1.0\ndef Xform "hand" {\n custom asset texture = @tex.png@\n}'
+            )
+            with ZipFile(package, "w") as archive:
+                for name, data in (("hand.usda", hand), ("tex.png", texture)):
+                    entry = ZipInfo(name)
+                    offset = archive.fp.tell() + sizeFileHeader + len(name) + 4
+                    padding = -offset % 64
+                    entry.extra = struct.pack("<HH", 0x1986, padding) + bytes(padding)
+                    archive.writestr(entry, data)
+
+        write_package(b"first")
+        source = ARM.replace(
+            'def Xform "hand" (',
+            'def Xform "hand" (\n prepend references = @hand.usdz@</hand>',
+        )
+        self.prepare(source)
+        data = json.loads(self.manifest.read_bytes())
+        self.assertEqual(
+            data["layers"]["hand.usdz"],
+            hashlib.sha256(package.read_bytes()).hexdigest(),
+        )
+        self.prepare(source, "--stage", root / "valid.urdf")
+        write_package(b"second")
+        destination = root / "stale.urdf"
+        self.prepare(source, "--stage", destination, error="stale.*hand.usdz")
+        self.assertFalse(destination.exists())
+
+    def test_unresolved_asset_prevents_preparation(self):
+        source = ARM.replace(
+            'def Xform "base"',
+            'custom asset texture = @missing.png@\n def Xform "base"',
+        )
+        self.prepare(source, error="unresolved USD assets.*missing.png")
+        self.assertFalse(self.model.exists())
+        self.assertFalse(self.manifest.exists())
+
+    def test_failed_publish_preserves_existing_files(self):
+        self.model.write_bytes(b"unrelated")
+        self.prepare(error="File exists")
+        self.assertFalse(self.manifest.exists())
+        self.assertEqual(self.model.read_bytes(), b"unrelated")
+        self.model.unlink()
+        self.manifest.write_bytes(b"unrelated")
+        self.prepare(error="File exists")
+        self.assertFalse(self.model.exists())
+        self.assertEqual(self.manifest.read_bytes(), b"unrelated")
+
     def test_source_and_destination_follow_symlinks_before_parent_directory(self):
         self.prepare()
         root = self.source.parent
@@ -417,6 +585,11 @@ def Xform "external" (
 
     def test_check_rejects_a_pipe_without_waiting_for_a_writer(self):
         os.mkfifo(self.model)
+        self.prepare(ARM, "--check", error="regular file")
+        self.model.unlink()
+        self.prepare()
+        self.manifest.unlink()
+        os.mkfifo(self.manifest)
         self.prepare(ARM, "--check", error="regular file")
 
     def test_stage_rejects_missing_stale_or_invalid_inputs_without_fallback(self):

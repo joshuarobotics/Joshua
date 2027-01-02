@@ -2,6 +2,7 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_pkg//pkg:deb.bzl", "pkg_deb")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_python//python/config_settings:transition.bzl", versioned_py_test = "py_test")
 load("//:system_ros2_rules.bzl", "ros2_cpp_binary")
 
 ros2_cpp_binary(
@@ -105,6 +106,39 @@ py_test(
     deps = ["//ros2/utils:ros_python_paths_py"],
 )
 
+cc_binary(
+    name = "test_model_bindings",
+    testonly = True,
+    srcs = ["test_model_bindings.cc"],
+    deps = [
+        "//config:config_utils",
+        "//config:validation",
+        "//config/proto:physical_layout_cc_proto",
+        "@protobuf",
+    ],
+)
+
+versioned_py_test(
+    name = "model_equivalence_test",
+    srcs = ["model_equivalence_test.py"],
+    args = [
+        "$(rootpath //tools/model:usd_to_urdf)",
+        "$(rootpath :test_model_bindings)",
+    ],
+    data = [
+        "testdata/arm.pbtxt",
+        "testdata/arm.urdf",
+        "testdata/dual_arm.pbtxt",
+        "testdata/dual_arm.urdf",
+        ":test_model_bindings",
+        "//tools/model:testdata/arm.usda",
+        "//tools/model:testdata/dual_arm.usda",
+        "//tools/model:usd_to_urdf",
+    ],
+    python_version = "3.12",
+    deps = ["@joshua_pip_openusd//usd_core"],
+)
+
 py_test(
     name = "launch_test",
     srcs = ["launch_test.py"],
@@ -113,13 +147,17 @@ py_test(
         "$(rootpath //launcher:joshua_main)",
         "$(rootpath //tools/model:usd_to_urdf)",
         "$(rootpath //tools/model:testdata/arm.usda)",
+        "$(rootpath //tools/model:testdata/dual_arm.usda)",
     ],
     data = [
         "testdata/arm.pbtxt",
         "testdata/arm.urdf",
+        "testdata/dual_arm.pbtxt",
+        "testdata/dual_arm.urdf",
         ":ros2_control_pkg",
         "//launcher:joshua_main",
         "//tools/model:testdata/arm.usda",
+        "//tools/model:testdata/dual_arm.usda",
         "//tools/model:usd_to_urdf",
     ],
     deps = [

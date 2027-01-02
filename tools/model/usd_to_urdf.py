@@ -1,5 +1,8 @@
 import argparse
+import hashlib
+import json
 import math
+import os
 import stat
 import tempfile
 import xml.etree.ElementTree as ET
@@ -7,7 +10,7 @@ from ctypes import c_float
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdPhysics
+from pxr import Ar, Gf, Sdf, Tf, Usd, UsdGeom, UsdPhysics, UsdUtils
 
 USD_PHYSICS_SENTINEL_LIMIT = c_float(0.5e38).value
 TRANSLATION_TOLERANCE_M = 1e-6
@@ -282,20 +285,97 @@ def convert(stage):
     return robot
 
 
+def open_regular_file(path):
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise ValueError(f"{path} must be a regular file")
+    return open(path, "rb")
+
+
+def file_hash(path):
+    with open_regular_file(path) as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def model_manifest(scene, robot, model):
+    def validate_dependency(layer, dependency):
+        if Sdf.VariableExpression.IsExpression(dependency.rawAssetPath):
+            raise ValueError(
+                f"{layer.identifier}: unsupported asset expression "
+                f"{dependency.rawAssetPath}"
+            )
+        return dependency
+
+    def local_file(path):
+        if Ar.IsPackageRelativePath(path):
+            return Ar.SplitPackageRelativePathOuter(path)[0]
+        return path
+
+    source = Path(scene.GetRootLayer().realPath)
+    with Ar.ResolverContextBinder(scene.GetPathResolverContext()):
+        layers, assets, missing = UsdUtils.ComputeAllDependencies(
+            str(source), validate_dependency
+        )
+    if missing:
+        raise ValueError(f"unresolved USD assets: {', '.join(map(str, missing))}")
+    layer_files = {local_file(layer.realPath) for layer in layers}
+    asset_files = {local_file(path) for path in assets} - layer_files
+
+    def hashes(paths):
+        return {os.path.relpath(p, source.parent): file_hash(p) for p in paths}
+
+    return {
+        "source": source.name,
+        "layers": hashes(layer_files),
+        "assets": hashes(asset_files),
+        "root": str(scene.GetDefaultPrim().GetPath()),
+        "variants": {
+            str(prim.GetPath()): prim.GetVariantSets().GetAllVariantSelections()
+            for prim in scene.Traverse()
+            if prim.HasVariantSets()
+        },
+        "exporter_sha256": file_hash(__file__),
+        "openusd": list(Usd.GetVersion()),
+        "settings": {
+            "urdf_version": robot.get("version"),
+            "meters_per_unit": UsdGeom.GetStageMetersPerUnit(scene),
+            "up_axis": UsdGeom.GetStageUpAxis(scene),
+        },
+        "urdf_sha256": hashlib.sha256(model).hexdigest(),
+        "exported_meshes": {},
+    }
+
+
+def verify_manifest(record, manifest):
+    with open_regular_file(record) as file:
+        previous = json.load(file)
+    if not isinstance(previous, dict) or previous.keys() != manifest.keys():
+        raise ValueError(f"{record} has an invalid manifest")
+    for key, value in manifest.items():
+        if previous[key] == value:
+            continue
+        if key in ("layers", "assets") and isinstance(previous[key], dict):
+            for path in sorted(value.keys() | previous[key].keys()):
+                if previous[key].get(path) != value.get(path):
+                    raise ValueError(f"{record} is stale: {key} changed at {path}")
+        raise ValueError(f"{record} is stale: {key} changed")
+
+
 def verify_prepared(output, model, source):
-    if not stat.S_ISREG(output.stat().st_mode):
-        raise ValueError(f"{output} must be a regular file")
-    with output.open("rb") as prepared:
+    with open_regular_file(output) as prepared:
         if prepared.read(len(model) + 1) != model:
             raise ValueError(f"{output} is stale or differs from {source}")
 
 
 def prepare(source, output, check=False, stage=None):
     source = source.parent.resolve(strict=True) / source.name
-    robot = convert(Usd.Stage.Open(str(source)))
+    scene = Usd.Stage.Open(str(source))
+    robot = convert(scene)
     model = ET.tostring(robot, encoding="utf-8") + b"\n"
+    manifest = model_manifest(scene, robot, model)
+    record = output.with_name(output.name + ".json")
     if check or stage is not None:
         verify_prepared(output, model, source)
+        verify_manifest(record, manifest)
     if check:
         return
     destination = stage or output
@@ -304,7 +384,16 @@ def prepare(source, output, check=False, stage=None):
     ) as directory:
         staged = Path(directory) / "model.urdf"
         staged.write_bytes(model)
-        destination.hardlink_to(staged)
+        if stage is None:
+            metadata = Path(directory) / "manifest.json"
+            metadata.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+            record.hardlink_to(metadata)
+        try:
+            destination.hardlink_to(staged)
+        except OSError:
+            if stage is None and record.samefile(metadata):
+                record.unlink()
+            raise
     print(
         f"{destination}: URDF {robot.get('version')} "
         f"(links={len(robot.findall('link'))}, joints={len(robot.findall('joint'))}). "
@@ -315,7 +404,7 @@ def prepare(source, output, check=False, stage=None):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Prepare a plain URDF 1.0 from a USD Physics articulation"
+        description="Prepare a plain URDF 1.0 and its .json manifest from USD Physics"
     )
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path, help="prepared URDF path")
@@ -323,7 +412,7 @@ def main():
     mode.add_argument(
         "--check",
         action="store_true",
-        help="check an existing export against its source",
+        help="check the export and manifest against the current source and assets",
     )
     mode.add_argument(
         "--stage",
