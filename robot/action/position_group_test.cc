@@ -1,10 +1,12 @@
 #include "robot/action/position_group.h"
 
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <string>
 
 #include "gtest/gtest.h"
+#include "robot/action/position_command_gate.h"
 #include "robot/board/feetech_bus/feetech_test_utils.h"
 #include "robot/comm/factory/comm_factory.h"
 
@@ -71,6 +73,90 @@ class PositionGroupTest : public testing::Test {
   board::Board config;
   std::vector<PositionGroup::Binding> bindings;
 };
+
+PositionCommand Batch(uint64_t token, double wrist = 0.5) {
+  PositionCommand command;
+  command.set_token(token);
+  command.add_positions_rad(wrist);
+  command.add_positions_rad(1.0);
+  return command;
+}
+
+TEST_F(PositionGroupTest, RepeatedWritesAndFreshFeedbackCannotExtendSourceAuthorization) {
+  using Gate = PositionCommandGate;
+  PositionGroup group(config, bindings, 10ms, Time);
+  ASSERT_TRUE(group.Open().ok());
+  ASSERT_TRUE(group.Arm().ok());
+  Gate gate(2, 50ms, 100, 6);
+  EXPECT_EQ(gate.Update(Time()), Gate::State::kWaiting);
+  const auto command = Batch(gate.token());
+  now += 10ms;
+  ASSERT_TRUE(gate.Submit("policy", command, Time()));
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_TRUE(group.Read().ok());
+    ASSERT_EQ(gate.Update(Time()), Gate::State::kActive);
+    ASSERT_TRUE(group.Write(gate.targets()).ok());
+    EXPECT_FALSE(gate.Submit("policy", command, Time()));
+    EXPECT_FALSE(gate.Submit("other", Batch(gate.token(), 1.5), Time()));
+    now += 10ms;
+  }
+  ASSERT_TRUE(group.Read().ok());
+  EXPECT_NEAR(group.positions_rad()[0], 0.5, 1e-6);
+  EXPECT_FALSE(gate.Submit("policy", Batch(gate.token()), Time()));
+  EXPECT_EQ(gate.Update(Time()), Gate::State::kExpired);
+  EXPECT_EQ(group.state(), State::kActive);
+  EXPECT_TRUE(group.Disarm().ok());
+  ASSERT_TRUE(group.Arm().ok());
+  Gate restarted(2, 50ms, 500, 6);
+  EXPECT_EQ(restarted.Update(Time()), Gate::State::kWaiting);
+  EXPECT_FALSE(restarted.Submit("policy", Batch(gate.token()), Time()));
+  ASSERT_TRUE(restarted.Submit("other", Batch(restarted.token(), 1.5), Time()));
+  ASSERT_EQ(restarted.Update(Time()), Gate::State::kActive);
+  ASSERT_TRUE(group.Write(restarted.targets()).ok());
+  ASSERT_TRUE(group.Read().ok());
+  EXPECT_NEAR(group.positions_rad()[0], 1.5, 1e-6);
+}
+
+TEST(PositionCommandGateTest, HoldsNeedNewTokensAndTimeoutIsLocalToTheGroup) {
+  using Gate = PositionCommandGate;
+  Clock::time_point now{};
+  Gate silent(2, 100ms, 10, 5);
+  Gate holding(2, 100ms, 20, 5);
+  for (auto* gate : {&silent, &holding}) {
+    gate->Update(now);
+    ASSERT_TRUE(gate->Submit("policy", Batch(gate->token()), now));
+  }
+  now += 60ms;
+  holding.Update(now);
+  ASSERT_TRUE(holding.Submit("policy", Batch(holding.token()), now));
+  now += 40ms;
+  EXPECT_EQ(silent.Update(now), Gate::State::kExpired);
+  EXPECT_FALSE(silent.Submit("replacement", Batch(silent.token()), now));
+  EXPECT_EQ(holding.Update(now), Gate::State::kActive);
+  EXPECT_EQ(holding.Update(now + 60ms), Gate::State::kExpired);
+}
+
+TEST(PositionCommandGateTest, OnlyFreshCompleteOrderedBatchesCanOwnTheGroup) {
+  using Gate = PositionCommandGate;
+  Clock::time_point now{};
+  Gate gate(2, 100ms, 100, 3);
+  EXPECT_FALSE(gate.Submit("a", Batch(100), now));
+  gate.Update(now);
+  EXPECT_FALSE(gate.Submit("", Batch(100), now));
+  EXPECT_FALSE(gate.Submit("a", Batch(101), now));
+  EXPECT_FALSE(gate.Submit("a", Batch(100, NAN), now));
+  now += 100ms;
+  EXPECT_FALSE(gate.Submit("a", Batch(100), now));
+  for (int i = 0; i < 4; ++i) gate.Update(now += 1ms);
+  EXPECT_FALSE(gate.Submit("a", Batch(101), now));
+  EXPECT_TRUE(gate.Submit("b", Batch(104), now));
+  EXPECT_FALSE(gate.Submit("b", Batch(103), now));
+  gate.Update(now);
+  EXPECT_FALSE(gate.Submit("a", Batch(105, NAN), now));
+  EXPECT_EQ(gate.Update(now), Gate::State::kActive);
+  EXPECT_FALSE(gate.Submit("b", Batch(106, NAN), now));
+  EXPECT_EQ(gate.Update(now), Gate::State::kInvalid);
+}
 
 TEST_F(PositionGroupTest, RequiresExclusiveOwnershipAndDeliberateRearmAfterInvalidInput) {
   PositionGroup group(config, bindings, 10ms, Time);

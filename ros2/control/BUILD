@@ -37,6 +37,7 @@ pkg_tar(
         "manager.py": "usr/lib/joshua/control/manager",
         "joshua_control.xml": "opt/ros/jazzy/share/joshua_control/joshua_control.xml",
         "plugin_index": "opt/ros/jazzy/share/ament_index/resource_index/hardware_interface__pluginlib__plugin/joshua_control",
+        "controller_index": "opt/ros/jazzy/share/ament_index/resource_index/controller_interface__pluginlib__plugin/joshua_control",
     },
     mode = "0644",
     modes = {
@@ -59,6 +60,8 @@ pkg_deb(
         "ros-jazzy-ros2-control (<< 5)",
         "ros-jazzy-hardware-interface (>= 4.50.0)",
         "ros-jazzy-hardware-interface (<< 5)",
+        "ros-jazzy-controller-interface (>= 4)",
+        "ros-jazzy-controller-interface (<< 5)",
         "ros-jazzy-pluginlib (>= 5)",
         "ros-jazzy-pluginlib (<< 6)",
         "ros-jazzy-joint-state-broadcaster (>= 4)",
@@ -162,6 +165,7 @@ py_test(
     ],
     deps = [
         ":mock_timing",
+        "//robot/action/proto:action_packet_py_proto",
         "//ros2/utils:ros_python_paths_py",
     ],
 )
@@ -258,13 +262,20 @@ cc_library(
 
 cc_binary(
     name = "libjoshua_board_system.so",
-    srcs = ["board_system_plugin.cc"],
+    srcs = [
+        "board_system_plugin.cc",
+        "position_controller.cc",
+    ],
     linkopts = ["-Wl,-z,defs"],
     linkshared = True,
     linkstatic = True,
     deps = [
         ":board_system",
+        "//robot/action:position_command_gate",
+        "//robot/action/proto:action_packet_cc_proto",
+        "@ros2_deps//:controller_interface",
         "@ros2_deps//:pluginlib",
+        "@ros2_deps//:std_msgs",
     ],
 )
 

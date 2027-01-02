@@ -129,6 +129,7 @@ absl::Status BoardSystem::Initialize() {
     REGISTER_ROS2_CONTROL_INTROSPECTION("interval_us", &interval_us_);
     REGISTER_ROS2_CONTROL_INTROSPECTION("duration_us", &duration_us_);
     REGISTER_ROS2_CONTROL_INTROSPECTION("cycles", &cycles_);
+    REGISTER_ROS2_CONTROL_INTROSPECTION("command_batches", &command_batches_);
   }
   return absl::OkStatus();
 }
@@ -388,7 +389,9 @@ return_type BoardSystem::write(const rclcpp::Time&, const rclcpp::Duration&) {
         joints_[i].awaiting_release = std::isnan(targets_[i]);
       return FinishCycle(group_->Disarm());
     }
-    return FinishCycle(group_->Write(targets_));
+    const auto status = group_->Write(targets_);
+    if (profile_mock_ && status.ok()) ++command_batches_;
+    return FinishCycle(status);
   }
   return FinishCycle(absl::OkStatus());
 }

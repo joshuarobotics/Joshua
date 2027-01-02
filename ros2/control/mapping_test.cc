@@ -101,7 +101,8 @@ TEST_F(MappingTest, ProducesRepeatableSharedSystemAndOrderedControllerParameters
   const auto values = ControllerParameters(*mapped);
   EXPECT_EQ(values.at("/controller_manager/update_rate").as_int(), 100);
   EXPECT_EQ(values.at("/controller_manager/position_controller.type").as_string(),
-            "forward_command_controller/ForwardCommandController");
+            "joshua_control/PositionController");
+  EXPECT_EQ(values.at("/position_controller/command_timeout_ms").as_int(), 1000);
   EXPECT_EQ(values.at("/controller_manager/joint_state_broadcaster.type").as_string(),
             "joint_state_broadcaster/JointStateBroadcaster");
   EXPECT_EQ(values.at("/position_controller/interface_name").as_string(), "position");
@@ -348,6 +349,20 @@ TEST_F(MappingTest, EachExternalBoardRequiresItsOwnSelectionAndExclusiveBus) {
   cfg.mutable_robot()->mutable_boards(1)->mutable_comm()->mutable_serial_config()->set_port(
       "/offline/joshua");
   EXPECT_FALSE(MapJointControl(cfg, model, vendor_plugins).ok());
+}
+
+TEST_F(MappingTest, UsesConfiguredSourceTimeoutOrAtLeastThreePeriods) {
+  auto& control = *cfg.mutable_robot()->mutable_joint_control();
+  control.set_update_rate_hz(1);
+  auto mapped = MapJointControl(cfg, model);
+  ASSERT_TRUE(mapped.ok()) << mapped.status();
+  EXPECT_EQ(ControllerParameters(*mapped).at("/position_controller/command_timeout_ms").as_int(),
+            3000);
+  control.set_command_timeout_ms(1750);
+  mapped = MapJointControl(cfg, model);
+  ASSERT_TRUE(mapped.ok()) << mapped.status();
+  EXPECT_EQ(ControllerParameters(*mapped).at("/position_controller/command_timeout_ms").as_int(),
+            1750);
 }
 
 TEST_F(MappingTest, EmitsOneMockPerVendorBoardInPresetOrder) {

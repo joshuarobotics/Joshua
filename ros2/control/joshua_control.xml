@@ -4,4 +4,9 @@
          base_class_type="hardware_interface::SystemInterface">
     <description>Position joints sharing a Joshua board session.</description>
   </class>
+  <class name="joshua_control/PositionController"
+         type="ros2_control_adapter::PositionController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>Coordinated position commands with bounded source authorization.</description>
+  </class>
 </library>

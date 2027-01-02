@@ -107,6 +107,38 @@ recover. A failed physical read, an aborted hold, unconfirmed disable or
 failed teardown requires a runtime restart.
 Follow the [board recovery procedure](../board/AGENTS.md#feetech-write-recovery).
 
+## Position command admission
+
+One [PositionCommandGate](position_command_gate.h) covers the ordered
+command batch for one coordinated group, which can span several boards.
+The control engine owns the gate for one explicit activation, separately
+from each board's `PositionGroup`. Create it only after claiming the
+interfaces with healthy feedback. Start with a new nonzero token range
+on each activation, including process restarts. Serialize updates and
+submissions. The first valid batch selects one publisher identity for
+this activation. A replacement publisher needs a new activation.
+
+Each control update issues one token while waiting or accepting commands.
+The producer echoes a recently issued token with a new complete, finite
+[PositionCommand](proto/action_packet.proto) in radians. The engine accepts
+each token at most once, in increasing order. Missing and evicted tokens,
+other publishers, duplicates and old activations cannot refresh a target.
+A malformed position batch from the owner with a valid token invalidates
+the group. An intentional hold needs repeated fresh authorization even if
+every position stays the same.
+
+The gate times each token locally using `std::chrono::steady_clock` so
+RobotTime pauses, jumps and failures cannot extend authorization. No clock
+synchronization with the source is needed. The deadline is the token's
+issue time plus the [configured timeout](../../config/AGENTS.md#coordinated-joint-mapping).
+Transport and queueing consume that budget. No targets are available before
+the first valid batch. Only an active gate permits sending targets. Check
+expiry before admission and on every control update, including cycles with
+fresh feedback and no incoming messages. Expiry latches for the activation.
+It inhibits new position writes without selecting a physical stop or torque
+policy. In-flight operations and earlier targets on a device can persist.
+The control loop must run for this check to execute.
+
 ## Verification
 
 Every control engine must pass `//robot/action:position_group_test` and
