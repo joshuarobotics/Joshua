@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import os
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ class ModelTest(unittest.TestCase):
             [sys.argv[1], self.source, self.model, *args],
             text=True,
             capture_output=True,
+            timeout=10,
         )
         self.stdout = result.stdout
         if error is None:
@@ -109,6 +111,41 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(wrist.get("type"), "fixed")
         self.assertIsNone(wrist.find("limit"))
 
+    def test_frame_agreement_is_independent_of_length_units(self):
+        yaw = "(0.9999619230641713, 0, 0, 0.008726535498373935)"
+        for scale, distance in ((1, 0.3501), (0.01, 35.01), (0.001, 350.1)):
+            with self.subTest(meters_per_unit=scale):
+                self.model = self.source.with_name(f"arm-{scale}.urdf")
+                source = ARM.replace("metersPerUnit = 1", f"metersPerUnit = {scale}")
+                source = source.replace(
+                    ') {}\n\n    def PhysicsRevoluteJoint "elbow"',
+                    f""") {{
+        double3 xformOp:translate = ({distance}, 0, 0)
+        quatf xformOp:orient = {yaw}
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+    }}
+    def PhysicsRevoluteJoint "elbow"
+""",
+                ).replace(
+                    "</mock_arm/hand>",
+                    f"""</mock_arm/hand>
+        point3f physics:localPos0 = ({distance}, 0, 0)
+        quatf physics:localRot0 = {yaw}""",
+                )
+                origin = self.prepare(source).find("joint[@name='wrist']/origin")
+                self.assertAlmostEqual(float(origin.get("xyz").split()[0]), 0.3501)
+                self.assertAlmostEqual(
+                    float(origin.get("rpy").split()[2]), math.radians(1)
+                )
+                for change in (
+                    source.replace(
+                        f"localPos0 = ({distance}",
+                        f"localPos0 = ({distance + 0.0001 / scale}",
+                    ),
+                    source.replace(f"localRot0 = {yaw}", "localRot0 = (1,0,0,0)"),
+                ):
+                    self.prepare(change, "--check", error="wrist.*zero-pose")
+
     def test_child_frame_accepts_both_identity_signs_only(self):
         self.prepare()
         expected = self.model.read_bytes()
@@ -144,6 +181,34 @@ def PhysicsFixedJoint "lock" {
                     source, "--stage", destination, error="/lock.*external joint"
                 )
                 self.assertFalse(destination.exists())
+
+    def test_instanced_constraint_prevents_staging(self):
+        external = """
+class Xform "Proto" {
+    def PhysicsFixedJoint "lock" {
+        rel physics:body1 = </other/hand>
+    }
+}
+def Xform "external" (
+    instanceable = true
+    prepend inherits = </Proto>
+) {}
+"""
+        self.prepare(ARM + external)
+        source = ARM + external.replace("/other/hand", "/mock_arm/hand")
+        destination = self.model.with_name("deploy.urdf")
+        self.prepare(
+            source, "--stage", destination, error="/external/lock.*external joint"
+        )
+        self.assertFalse(destination.exists())
+
+    def test_wrong_axis_type_cannot_validate_an_existing_export(self):
+        self.prepare()
+        source = ARM.replace("token physics:axis", "string physics:axis")
+        self.prepare(source, "--check", error="elbow.*physics:axis.*token")
+        destination = self.model.with_name("deploy.urdf")
+        self.prepare(source, "--stage", destination, error="elbow.*physics:axis.*token")
+        self.assertFalse(destination.exists())
 
     def test_unresolved_link_and_ancestor_transforms(self):
         missing = 'uniform token[] xformOpOrder = ["xformOp:translate"]'
@@ -199,6 +264,34 @@ def PhysicsFixedJoint "lock" {
             ("effort = 1", "effort = inf", "elbow.*effort"),
             ("velocity = 1", "velocity = 0", "elbow.*velocity"),
             ("float physics:lowerLimit = 0", "", "elbow.*lowerLimit"),
+            (
+                "float physics:upperLimit",
+                "double physics:upperLimit",
+                "elbow.*upperLimit.*float",
+            ),
+            (
+                'def PhysicsRevoluteJoint "elbow"',
+                'def PhysicsRevoluteJoint "elbow" '
+                '(prepend apiSchemas = ["PhysicsDriveAPI:angular"])',
+                "elbow.*unsupported drive",
+            ),
+            ("lowerLimit = 0", "lowerLimit = -5e37", "elbow.*lowerLimit"),
+            (
+                "upperLimit = 91.673247",
+                "upperLimit = 3.4028235e38",
+                "elbow.*upperLimit",
+            ),
+            (
+                'def Xform "base"',
+                'def VendorJoint "lock" {\n rel physics:body1 = </mock_arm/hand>\n }'
+                '\n def Xform "base"',
+                "lock.*unsupported VendorJoint",
+            ),
+            (
+                'def Xform "forearm"',
+                'def PointInstancer "forearm"',
+                "forearm.*instance",
+            ),
             ("upperLimit = 183.346494", "upperLimit = -1", "wrist.*unordered"),
             (
                 "physics:upperLimit = 183.346494",
@@ -241,6 +334,7 @@ def PhysicsFixedJoint "lock" {
             ),
         ):
             with self.subTest(reason=reason):
+                self.model.unlink(missing_ok=True)
                 self.prepare(ARM.replace(before, after), error=reason)
                 self.assertFalse(self.model.exists())
 
@@ -347,6 +441,37 @@ def Xform "hand" {
         self.prepare(error="File exists")
         self.assertFalse(self.model.exists())
         self.assertEqual(self.manifest.read_bytes(), b"unrelated")
+
+    def test_source_and_destination_follow_symlinks_before_parent_directory(self):
+        self.prepare()
+        root = self.source.parent
+        (root / "v1/models").mkdir(parents=True)
+        (root / "current").symlink_to("v1/models")
+        self.source = root / "current/../arm.usda"
+        changed = ARM.replace("91.673247", "60")
+        self.prepare(changed, "--check", error="stale")
+        destination = root / "current/../deploy.urdf"
+        self.prepare(changed, "--stage", destination, error="stale")
+        self.assertFalse(destination.exists())
+        self.model = root / "current/../prepared.urdf"
+        robot = self.prepare(changed)
+        self.assertAlmostEqual(
+            float(robot.find("joint/limit").get("upper")), math.pi / 3
+        )
+        self.prepare(changed, "--stage", destination)
+        self.assertEqual(
+            (root / "v1/deploy.urdf").read_bytes(), self.model.read_bytes()
+        )
+        self.assertFalse((root / "deploy.urdf").exists())
+
+    def test_check_rejects_a_pipe_without_waiting_for_a_writer(self):
+        os.mkfifo(self.model)
+        self.prepare(ARM, "--check", error="regular file")
+        self.model.unlink()
+        self.prepare()
+        self.manifest.unlink()
+        os.mkfifo(self.manifest)
+        self.prepare(ARM, "--check", error="regular file")
 
     def test_stage_rejects_missing_stale_or_invalid_inputs_without_fallback(self):
         destination = self.model.with_name("deploy.urdf")

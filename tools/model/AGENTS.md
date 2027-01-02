@@ -16,6 +16,9 @@ Use the [authored model](testdata/arm.usda) with the existing
 root on x86-64. The first build downloads the pinned wheel through Bazel.
 Once cached, generation and staging work offline. Use a new path for each
 output. The tool writes complete files and refuses to replace a destination.
+It resolves parent directories before opening or publishing a file, so a
+symlink followed by `..` selects the same directory as a local file read.
+Supply a regular file for the prepared URDF.
 Each successful write reports the link and joint counts and what stays in USD.
 
 ```bash
@@ -70,8 +73,10 @@ docker compose run --rm build-control-u24-x86 bash -ec '
 
 - Use one default prim with `PhysicsArticulationRootAPI`, explicit Z up and
   a finite positive `metersPerUnit`. The tool uses the composed default
-  configuration. Flatten instances first. Every transform operation on a link
-  or its inherited frame must resolve to a static value.
+  configuration. Flatten instances and point instancers in the robot first.
+  The tool checks external instances for joints targeting the robot. Every
+  transform operation on a link or its inherited frame must resolve to a
+  static value.
 - Each enabled rigid body supplies one link. Link names and joint names must
   each be unique within the robot. Names come from the prim, without its
   parent path. Use one connected tree. Declare every joint that targets the
@@ -81,8 +86,10 @@ docker compose run --rm build-control-u24-x86 bash -ec '
   the parent and `physics:body1` to the child directly. The child frame must
   coincide with the joint frame. Either quaternion sign represents the same
   identity rotation. The parent anchor and rotation must agree
-  with the authored zero pose. Translations become meters and rotations
-  become URDF roll, pitch and yaw in radians.
+  with the authored zero pose. The maximum position error is 1e-6 m across
+  all stage units. Rotation matrix entries may differ by up to 1e-5 to
+  account for single-precision quaternion rounding. The output uses meters
+  and roll, pitch and yaw in radians.
 - Revolute axes use X, Y or Z in the joint frame. USD lower and upper limits
   are degrees. Supply positive finite `urdf:limit:effort` in N·m and
   `urdf:limit:velocity` in rad/s as custom floating-point attributes.
@@ -90,6 +97,12 @@ docker compose run --rm build-control-u24-x86 bash -ec '
   alone does not supply both limits. Never infer a missing bound from a
   controller setting. The converter rejects other authored joint properties,
   including competing limits, drives and mimic relationships.
+- Use the USD Physics storage types for joint attributes, including `token`
+  for the axis and `float` for angular limits. The Python values alone can
+  hide an incompatible declaration. The pinned [OpenUSD bound](https://github.com/PixarAnimationStudios/OpenUSD/blob/v26.11/pxr/usd/usdPhysics/parseDesc.h#L24)
+  is a single-precision value. Either bound reaching the corresponding
+  [disabled limit](https://github.com/PixarAnimationStudios/OpenUSD/blob/v26.11/pxr/usd/usdPhysics/parseUtils.cpp#L1319-L1329)
+  makes the revolute joint unsupported.
 
 ## Verification
 
