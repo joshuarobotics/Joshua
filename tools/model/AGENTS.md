@@ -29,13 +29,20 @@ docker compose run --rm -T test-u24 bash -ec '
     //tools/model:usd_to_urdf -- "$source_model" "$prepared"'
 ```
 
-At deployment, use `--stage DESTINATION` to compare the prepared file with a
-fresh export of the current USD. Only a byte-for-byte match produces a new,
-independent copy. Use `--check` instead for a read-only comparison. Changed
-joint limits, substituted values and even line ending changes fail both
-checks. Changes to omitted geometry alone do not invalidate the tree.
-On failure, stop and correct the source or regenerate to a new path.
-Never reuse a previous deployment copy after a failed check.
+Keep `prepared.urdf.json` beside `prepared.urdf` on the preparation host.
+The manifest records the robot root, selected variants, OpenUSD version,
+export settings and SHA-256 hashes of the exporter, URDF, source layer,
+referenced layers and assets. Paths are relative to the source directory.
+The exporter uses local files. It exports no meshes and makes no collision
+or dynamics approximation. Geometry and inertias remain in USD.
+
+At deployment, use `--stage DESTINATION`. The tool recomputes the manifest
+and compares the prepared URDF byte for byte with a fresh export. Changing
+a referenced file, even a collision shape omitted from the URDF, invalidates
+the preparation. A missing manifest also fails. Regenerate older exports to
+a new path. Use `--check` for the same checks without writing. Keep all inputs
+stable during preparation and staging. The manifest detects stale inputs and
+does not authenticate the author. Only the verified URDF goes to the launcher.
 
 The following commands stage the model before running the packaged Jazzy
 mapper and launcher. The launcher takes only the **plain** staged URDF and
@@ -94,8 +101,34 @@ docker compose run --rm -T test-u24 bazel test --config=u24 --config=x86-base \
 ./scripts/ros2_control_package_test.sh
 ```
 
-Only the conversion executable selects Python 3.12 and the isolated
+The converter and offline equivalence test use Python 3.12 and the isolated
 [OpenUSD wheel](requirements.lock). See [third-party notices](../../THIRD_PARTY_NOTICES.md#openusd-model-preparation).
 [CLI tests](usd_to_urdf_test.py) exercise valid and invalid models in both
 core images. The [Jazzy launch test](../../ros2/control/launch_test.py) rejects
 URDF 1.2 through the packaged mapper and drives the mock with the staged 1.0 export.
+
+## Model equivalence
+
+The [offline test](../../ros2/control/model_equivalence_test.py) runs in the
+core image without ros2_control. It uses the original arm and a
+[dual arm](testdata/dual_arm.usda) with rotated shoulders and fixed tool
+offsets in centimeters. Each has one preset and a separately authored URDF
+in [the control fixtures](../../ros2/control/testdata). The test rotates
+composed USD body frames around their world-space joint axes. It evaluates
+URDF origins and axes along the chain to the base independently. At the
+operational midpoint, near each limit and at a combined pose, each translation
+component must agree within 1e-6 m and each rotation matrix entry within 1e-6.
+The same absolute tolerance applies to limits in radians, rad/s and N·m.
+
+```bash
+docker compose run --rm -T test-u24 bazel test --config=u24 --config=x86-base \
+  --@rules_python//python/config_settings:python_version=3.12 \
+  --jobs=2 --local_test_jobs=1 //ros2/control:model_equivalence_test
+```
+
+The [binding test executable](../../ros2/control/test_model_bindings.cc) uses
+`config::ValidateAndResolveJointMapping` with joint names, types and position
+bounds from each file. `PhysicalLayout` is sufficient for this step. Branches,
+parent links, axes, frame transforms and end-effector poses require the
+original hierarchy. The Jazzy launch tests check both URDF paths with
+distinct targets across two mock boards and compare feedback by joint name.

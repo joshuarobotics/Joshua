@@ -2,7 +2,10 @@ load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_python//python/config_settings:transition.bzl", "py_binary")
 
 exports_files(
-    ["testdata/arm.usda"],
+    [
+        "testdata/arm.usda",
+        "testdata/dual_arm.usda",
+    ],
     visibility = ["//ros2/control:__pkg__"],
 )
 

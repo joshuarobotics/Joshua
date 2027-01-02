@@ -1,11 +1,14 @@
 import argparse
+import hashlib
+import json
 import math
+import os
 import tempfile
 import xml.etree.ElementTree as ET
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-from pxr import Gf, Tf, Usd, UsdGeom, UsdPhysics
+from pxr import Gf, Tf, Usd, UsdGeom, UsdPhysics, UsdUtils
 
 AXES = {"X": "1 0 0", "Y": "0 1 0", "Z": "0 0 1"}
 JOINT_FIELDS = {
@@ -242,18 +245,82 @@ def convert(stage):
     return robot
 
 
+def file_hash(path):
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def model_manifest(scene, robot, model):
+    source = Path(scene.GetRootLayer().realPath)
+    layers, assets, missing = UsdUtils.ComputeAllDependencies(str(source))
+    if missing:
+        raise ValueError(f"unresolved USD assets: {', '.join(map(str, missing))}")
+
+    def hashes(paths):
+        return {os.path.relpath(p, source.parent): file_hash(p) for p in paths}
+
+    return {
+        "source": source.name,
+        "layers": hashes(layer.realPath for layer in layers),
+        "assets": hashes(assets),
+        "root": str(scene.GetDefaultPrim().GetPath()),
+        "variants": {
+            str(prim.GetPath()): prim.GetVariantSets().GetAllVariantSelections()
+            for prim in scene.Traverse()
+            if prim.HasVariantSets()
+        },
+        "exporter_sha256": file_hash(__file__),
+        "openusd": list(Usd.GetVersion()),
+        "settings": {
+            "urdf_version": robot.get("version"),
+            "meters_per_unit": UsdGeom.GetStageMetersPerUnit(scene),
+            "up_axis": UsdGeom.GetStageUpAxis(scene),
+        },
+        "urdf_sha256": hashlib.sha256(model).hexdigest(),
+        "exported_meshes": {},
+    }
+
+
+def verify_manifest(record, manifest):
+    previous = json.loads(record.read_bytes())
+    if not isinstance(previous, dict) or previous.keys() != manifest.keys():
+        raise ValueError(f"{record} has an invalid manifest")
+    for key, value in manifest.items():
+        if previous[key] == value:
+            continue
+        if key in ("layers", "assets") and isinstance(previous[key], dict):
+            for path in sorted(value.keys() | previous[key].keys()):
+                if previous[key].get(path) != value.get(path):
+                    raise ValueError(f"{record} is stale: {key} changed at {path}")
+        raise ValueError(f"{record} is stale: {key} changed")
+
+
 def prepare(source, output, check=False, stage=None):
-    robot = convert(Usd.Stage.Open(str(source)))
+    scene = Usd.Stage.Open(str(source))
+    robot = convert(scene)
     model = ET.tostring(robot, encoding="utf-8") + b"\n"
-    if (check or stage is not None) and output.read_bytes() != model:
-        raise ValueError(f"{output} is stale or differs from {source}")
-    if check:
-        return
+    manifest = model_manifest(scene, robot, model)
+    record = output.with_name(output.name + ".json")
+    if check or stage is not None:
+        if output.read_bytes() != model:
+            raise ValueError(f"{output} is stale or differs from {source}")
+        verify_manifest(record, manifest)
+        if check:
+            return
     destination = stage or output
     with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
         staged = Path(directory) / "model.urdf"
         staged.write_bytes(model)
-        destination.hardlink_to(staged)
+        if stage is None:
+            metadata = Path(directory) / "manifest.json"
+            metadata.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+            record.hardlink_to(metadata)
+        try:
+            destination.hardlink_to(staged)
+        except OSError:
+            if stage is None and record.samefile(metadata):
+                record.unlink()
+            raise
     print(
         f"{destination}: URDF {robot.get('version')} "
         f"(links={len(robot.findall('link'))}, joints={len(robot.findall('joint'))}). "
@@ -264,7 +331,7 @@ def prepare(source, output, check=False, stage=None):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Prepare a plain URDF 1.0 from a USD Physics articulation"
+        description="Prepare a plain URDF 1.0 and its .json manifest from USD Physics"
     )
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path, help="prepared URDF path")
@@ -272,7 +339,7 @@ def main():
     mode.add_argument(
         "--check",
         action="store_true",
-        help="check an existing export against its source",
+        help="check the export and manifest against the current source and assets",
     )
     mode.add_argument(
         "--stage",

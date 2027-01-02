@@ -151,12 +151,16 @@ class ControlLaunchTest(unittest.TestCase):
         else:
             self.fail(self.log.read_text())
 
-    def test_prepared_usd_model_drives_mock_arm(self):
+    def stage_model(self, source):
         prepared = self.root / "prepared.urdf"
-        converter = [sys.argv[3], sys.argv[4], prepared]
+        converter = [sys.argv[3], source, prepared]
         subprocess.run(converter, check=True)
-        model = self.root / "arm.urdf"
+        model = self.root / "staged.urdf"
         subprocess.run([*converter, "--stage", model], check=True)
+        return model
+
+    def test_prepared_usd_model_drives_mock_arm(self):
+        model = self.stage_model(sys.argv[4])
         unsupported = self.root / "unsupported.urdf"
         unsupported.write_text(
             model.read_text().replace('version="1.0"', 'version="1.2"')
@@ -182,6 +186,38 @@ class ControlLaunchTest(unittest.TestCase):
         self.start(model=model)
         self.wait_for("Node startup checks completed")
         self.drive(commands, states, 0.5)
+
+    def drive_dual_arm(self, model):
+        targets = {
+            "right_elbow": 0.4,
+            "left_shoulder": 1.2,
+            "right_shoulder": 1.8,
+            "left_elbow": 0.8,
+        }
+        states = self.observe_states()
+        commands = self.node.create_publisher(
+            Float64MultiArray, "/position_controller/commands", 1
+        )
+        self.start(preset=ARM.with_name("dual_arm.pbtxt"), model=model)
+        self.wait_for("Node startup checks completed")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            commands.publish(Float64MultiArray(data=list(targets.values())))
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+            if states and all(
+                abs(states[-1].get(name, math.nan) - value) < 1e-6
+                for name, value in targets.items()
+            ):
+                return
+        self.fail(
+            f"Expected {targets}, last state {states[-1:]}: {self.log.read_text()}"
+        )
+
+    def test_dual_arm_from_prepared_usd(self):
+        self.drive_dual_arm(self.stage_model(sys.argv[5]))
+
+    def test_dual_arm_from_plain_urdf(self):
+        self.drive_dual_arm(ARM.with_name("dual_arm.urdf"))
 
     def test_full_loop_claims_shutdown_and_restart(self):
         states = self.observe_states(depth=1)
