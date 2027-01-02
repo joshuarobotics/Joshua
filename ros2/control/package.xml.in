@@ -6,6 +6,7 @@
   <license>Apache-2.0</license>
   <url type="bugtracker">https://github.com/joshuarobotics/Joshua/issues</url>
   <exec_depend>hardware_interface</exec_depend>
+  <exec_depend>controller_interface</exec_depend>
   <exec_depend>pal_statistics</exec_depend>
   <exec_depend>pluginlib</exec_depend>
   <exec_depend>controller_manager</exec_depend>

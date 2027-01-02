@@ -50,3 +50,9 @@ message ActionPacket {
     PresetCommand preset = 5;  // Preset command
   }
 }
+
+message PositionCommand {
+  // Echo one unused token from the active joint group for each new intent.
+  uint64 token = 1;
+  repeated double positions_rad = 2;  // Complete batch in joint_control order.
+}

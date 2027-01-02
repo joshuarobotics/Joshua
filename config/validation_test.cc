@@ -72,6 +72,11 @@ TEST(ValidationTest, JointControlIsOptInAndRequiresAValidRateAndBindings) {
     EXPECT_EQ(ValidateConfig(cfg).ok(), rate == 1 || rate == 1000) << rate;
   }
   control.set_update_rate_hz(100);
+  for (uint32_t timeout : {0u, 10u, 11u, 60000u, 60001u, UINT32_MAX}) {
+    control.set_command_timeout_ms(timeout);
+    EXPECT_EQ(ValidateConfig(cfg).ok(), timeout == 11 || timeout == 60000) << timeout;
+  }
+  control.clear_command_timeout_ms();
   control.clear_joints();
   EXPECT_FALSE(ValidateConfig(cfg).ok());
   cfg.mutable_robot()->clear_joint_control();
@@ -210,6 +215,7 @@ TEST(ValidationTest, ResolvesOwnedBindingsInCommandOrderAcrossSharedAndVendorBoa
   cfg.Clear();
   model.Clear();
   EXPECT_EQ(mapping->update_rate_hz, 250u);
+  EXPECT_EQ(mapping->command_timeout_ms, 1000u);
   ASSERT_EQ(mapping->boards.size(), 2u);
   EXPECT_EQ(mapping->boards.at("bus").owner, ControlBoardOwner::kJoshua);
   const auto& external = mapping->boards.at("external");

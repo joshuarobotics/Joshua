@@ -146,7 +146,7 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
     const auto& name = config::ModelJointName(joint.actuator);
     if (joint.capabilities.command != command_type)
       return absl::InvalidArgumentError(
-          "The forward controller requires a common command interface");
+          "The position controller requires a common command interface");
     ABSL_ASSIGN_OR_RETURN(auto state_name, InterfaceName(joint.capabilities.state));
     std::string plugin = kBoardPlugin;
     if (board.owner == config::ControlBoardOwner::kVendor) {
@@ -203,9 +203,12 @@ absl::StatusOr<ControlDescription> RenderControlDescription(
       "    joint_state_broadcaster:\n"
       "      type: joint_state_broadcaster/JointStateBroadcaster\n"
       "    position_controller:\n"
-      "      type: forward_command_controller/ForwardCommandController\n"
+      "      type: joshua_control/PositionController\n"
       "position_controller:\n"
       "  ros__parameters:\n"
+      "    command_timeout_ms: ",
+      mapping.command_timeout_ms,
+      "\n"
       "    interface_name: ",
       command_name,
       "\n    joints: [",

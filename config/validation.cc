@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -398,6 +399,13 @@ absl::StatusOr<ResolvedJointMapping> ResolveJointControl(
 
   ResolvedJointMapping mapping;
   mapping.update_rate_hz = control.update_rate_hz();
+  mapping.command_timeout_ms = control.has_command_timeout_ms()
+                                   ? control.command_timeout_ms()
+                                   : std::max(1000u, 1 + 2999 / mapping.update_rate_hz);
+  if (mapping.command_timeout_ms <= 1000 / mapping.update_rate_hz ||
+      mapping.command_timeout_ms > 60000)
+    return absl::InvalidArgumentError(
+        "joint_control.command_timeout_ms must exceed one update period and be at most 60000");
   mapping.joints.reserve(control.joints_size());
   std::set<uint64_t> ids;
   std::set<std::string> display_names;

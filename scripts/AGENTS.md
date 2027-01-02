@@ -135,7 +135,7 @@ explicit and implicit Bazel dependencies from outside the adapter into its
 subtree or control libraries. It also rejects direct and transitive Starlark
 loads from the adapter. The temporary fixture covers an adapter file selected
 by a rule's default attribute, a forbidden load and explicit dependencies on
-an adapter target, source file and both libraries.
+an adapter target, source file and the hardware, controller and plugin libraries.
 
 Build and test the [optional ros2_control package](../ros2/AGENTS.md#jazzy-ros2_control-plugin-discovery)
 from the repository root. On Ubuntu 24.04 x86-64, use
@@ -169,8 +169,9 @@ the installed mapper on the mock preset and URDF without Bazel runfiles. Expect
 board library paths, then exit 1
 with a setup hint when the test supplies an ament index without the plugin.
 The [launch test](../ros2/control/launch_test.py) uses the extracted package
-with the real launcher, Jazzy Controller Manager and standard controllers.
-It checks mock feedback, command delivery, conflicting interface claims,
+with the real launcher, Jazzy Controller Manager, the joint state broadcaster
+and Joshua's position controller. It checks mock feedback, command delivery,
+source expiration and recovery, conflicting interface claims,
 shutdown, startup failures and restart. See the
 [mock run](../ros2/AGENTS.md#launch-coordinated-joint-control).
 These checks provide no physical or real-time qualification.

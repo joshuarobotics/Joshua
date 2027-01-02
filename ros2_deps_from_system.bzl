@@ -1057,6 +1057,16 @@ cc_library(
     deps = [":rclcpp", ":std_msgs"],
 )
 
+cc_library(
+    name = "controller_interface",
+    hdrs = glob(["opt/ros/{distro}/include/controller_interface/**/*.hpp"], allow_empty = True),
+    includes = ["opt/ros/{distro}/include/controller_interface"],
+    linkopts = ["-lcontroller_interface"],
+    target_compatible_with = _CONTROL_COMPATIBILITY,
+    visibility = _CONTROL_VISIBILITY,
+    deps = [":hardware_interface"],
+)
+
 # Convenience aliases matching rules_ros2 naming
 cc_library(
     name = "cpp_std_msgs",

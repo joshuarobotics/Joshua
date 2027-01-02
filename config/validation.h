@@ -42,6 +42,7 @@ struct ResolvedControlJoint {
 
 struct ResolvedJointMapping {
   uint32_t update_rate_hz = 0;
+  uint32_t command_timeout_ms = 0;
   std::map<std::string, ResolvedControlBoard> boards;
   std::vector<ResolvedControlJoint> joints;
 };

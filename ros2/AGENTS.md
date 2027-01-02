@@ -27,7 +27,7 @@ translation inside the adapter. Replacing the engine must preserve the
 robot definition, command semantics, fault handling and shared bus ownership.
 Record any vendor plugin that would need replacement.
 
-Only this subtree can depend on the Bazel `hardware_interface` and
+Only this subtree can depend on the Bazel `hardware_interface`, `controller_interface` and
 `pluginlib` targets. The [boundary test](../scripts/ros2_control_boundary_test.sh)
 checks the core images, explicit and implicit Bazel dependencies, and Starlark
 loads from outside the adapter. Review runtime lookups and configuration separately.
@@ -125,9 +125,11 @@ translation for device parameters, units and limits in this adapter.
 
 `controllers.yaml` sets the Controller Manager rate in Hz and declares the
 [joint state broadcaster](https://control.ros.org/jazzy/doc/ros2_controllers/joint_state_broadcaster/doc/userdoc.html)
-and [forward command controller](https://control.ros.org/jazzy/doc/ros2_controllers/forward_command_controller/doc/userdoc.html)
-for position. The command array follows preset order, including across
-boards. Regenerate both files after editing the preset or model.
+and [Joshua position controller](control/position_controller.cc).
+The controller gets the resolved command timeout and joint order from
+the preset. Regenerate both files after editing the preset or model.
+Older generated files selecting the upstream forward controller bypass
+source expiration and must be regenerated.
 
 The generator checks the description with the Jazzy parser. It does not
 load plugins, probe devices or launch the manager. Regenerate older mock
@@ -252,9 +254,10 @@ mock joints report their target positions. Controller Manager supplies
 the rate and phase summaries on `/diagnostics`. Those summaries have their own sampling
 window. If samples arrive without a rate or terminal fault record, the
 test reports the sample count and missing rate before failing.
-On mock boards, three scalars on the existing
+On mock boards, four scalars on the existing
 `/controller_manager/introspection_data/full` stream supply cycle count,
-read start interval and read entry to write completion duration. They use
+read start interval, read entry to write completion duration and the
+running count of successful command batches. The time measurements use
 `std::chrono::steady_clock` for local profiling across clock jumps and
 pauses. Duration includes controller updates between the callbacks and
 excludes the manager's surrounding work. Missing telemetry is reported
@@ -329,13 +332,48 @@ Only then does it send the second readiness signal to NodeManager and exit.
 This measures callback reception during startup. It cannot verify when the
 device acquired the data or monitor feedback after the helper exits.
 
-Send `std_msgs/msg/Float64MultiArray` positions in radians to
-`/position_controller/commands` in preset order. The mock order is wrist,
-then elbow. Keep one joint state broadcaster in the domain.
-The forward controller can repeat a target while active, including after
-it drops a non-finite input. Its unstamped input provides no publisher
-timeout. The group checks feedback age at the board boundary and cannot
-infer publisher freshness from target values.
+### Sending authorized position commands
+
+The standard forward controller can replay a target indefinitely after
+publisher silence. The generated `joshua_control/PositionController` runs
+the [shared admission rules](../robot/action/AGENTS.md#position-command-admission)
+inside Controller Manager's existing update loop. Its plugin is registered
+in the `controller_interface` index and shares the board plugin library.
+Use one joint state broadcaster in the domain.
+
+Migrate publishers from bare `Float64MultiArray` messages as follows.
+
+1. Subscribe to `/position_controller/command_token` as
+   `std_msgs/msg/UInt64`. Use the latest token when producing a new
+   command. Treat it as opaque. The controller offers one per update
+   through a nonblocking realtime publisher. Skipped tokens are fine.
+2. Publish a `std_msgs/msg/UInt8MultiArray` on
+   `/position_controller/commands`. Leave the layout empty. Set `data`
+   to a serialized [PositionCommand](../robot/action/proto/action_packet.proto)
+   with that token and the full `positions_rad` array in preset order
+   (wrist then elbow on the mock). See [CommandSource](control/launch_test.py).
+   Renew an intentional hold with fresh tokens. A relay must never
+   automatically attach fresh tokens to cached policy output.
+3. Keep the same publisher. The first accepted batch binds its middleware
+   publisher GID until deactivation. A disconnected or silent owner expires
+   the same way. Tokens and publisher identity prevent accidental replay
+   and competing commands within a trusted ROS domain. They do not
+   authenticate sources or establish the age of upstream observations.
+
+After expiry, the controller logs the group name and reason once and
+retains claims while issuing no more position writes or tokens. The
+board adapter clears each consumed batch. Feedback continues and the
+last measured position can stay unchanged. The mock's `command_batches`
+counter distinguishes this from repeated writes. Other independent groups
+continue operating. Expiry requests no change in torque and gives no
+physical stop guarantee. Hardware faults retain their existing response.
+
+For recovery use Controller Manager's strict switch service to deactivate,
+then activate the affected controller with healthy hardware. The new
+activation requires fresh feedback and a fresh command with a new token.
+Deactivation and activation retain the board-specific disarm and measured
+hold semantics above. Changing the controller plugin outside the generated
+configuration requires equivalent admission checks.
 
 The mock is the tested configuration. Starting the position controller
 can enable torque on a physical board. Follow the

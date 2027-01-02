@@ -519,6 +519,12 @@ the board factory can open them directly.
 
 - `update_rate_hz` requests 1–1000 whole updates per second for the group.
   It does not establish a rate achievable on the physical bus.
+- `command_timeout_ms` bounds how long a source can authorize the group
+  from the issue time of its last accepted token. Use more than one
+  update period and at most 60000 ms. Omitting it selects the greater of
+  1000 ms and three periods rounded up to whole milliseconds. Include
+  delivery and scheduling time when choosing the renewal interval.
+  See [command admission](../robot/action/AGENTS.md#position-command-admission).
 - Omit `id` or leave it at zero unless a tool needs a stable inspection key
   across renames. Nonzero IDs must be unique within `joint_control`. IDs
   do not select the model joint, board, channel, servo or command order.

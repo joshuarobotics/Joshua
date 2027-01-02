@@ -10,7 +10,7 @@ done
 
 boundary_query=(
   bazel query --implicit_deps
-  'let backend = //ros2/control/...:* + @ros2_deps//:hardware_interface + @ros2_deps//:pluginlib in
+  'let backend = //ros2/control/...:* + @ros2_deps//:hardware_interface + @ros2_deps//:controller_interface + @ros2_deps//:pluginlib in
   let core = (//...:* + @ros2_deps//:all) except $backend in
   (deps($core, 1) intersect $backend) union filter("^//ros2/control[/:]", buildfiles($core))'
 )
@@ -54,6 +54,7 @@ filegroup(
         "//ros2/control:ros2_control_pkg",
         "//ros2/control:plugin_smoke.cc",
         "@ros2_deps//:hardware_interface",
+        "@ros2_deps//:controller_interface",
         "@ros2_deps//:pluginlib",
     ],
 )
@@ -66,6 +67,7 @@ for target in \
   //ros2/control:ros2_control_pkg \
   //ros2/control:plugin_smoke.cc \
   @ros2_deps//:hardware_interface \
+  @ros2_deps//:controller_interface \
   @ros2_deps//:pluginlib; do
   if ! grep -Fxq "$target" <<<"$leaks"; then
     echo "Boundary check missed forbidden dependency $target" >&2

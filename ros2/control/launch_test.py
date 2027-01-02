@@ -13,6 +13,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock
 
+from robot.action.proto.action_packet_pb2 import PositionCommand
+
 from ros2.control.mock_timing import mock_timing_report
 from ros2.utils.ros_python_paths import setup_import_paths
 
@@ -35,7 +37,7 @@ from rcl_interfaces.srv import SetParameters  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
 from rclpy.qos import qos_profile_sensor_data  # noqa: E402
 from sensor_msgs.msg import JointState  # noqa: E402
-from std_msgs.msg import Float64MultiArray  # noqa: E402
+from std_msgs.msg import UInt8MultiArray, UInt64  # noqa: E402
 
 ARM = Path("ros2/control/testdata/arm").absolute()
 
@@ -46,6 +48,26 @@ def arm_at_target(states, wrist):
         and abs(states[-1].get("wrist", math.nan) - wrist) < 1e-6
         and abs(states[-1].get("elbow", math.nan) - 1.25) < 1e-6
     )
+
+
+class CommandSource:
+    def __init__(self, node, controller="position_controller"):
+        self.publisher = node.create_publisher(
+            UInt8MultiArray, f"/{controller}/commands", 1
+        )
+        self.token = 0
+        node.create_subscription(
+            UInt64, f"/{controller}/command_token", self.receive, 1
+        )
+
+    def receive(self, message):
+        self.token = message.data
+
+    def send(self, positions, token=None):
+        batch = PositionCommand(
+            token=self.token if token is None else token, positions_rad=positions
+        )
+        self.publisher.publish(UInt8MultiArray(data=batch.SerializeToString()))
 
 
 class ControlLaunchTest(unittest.TestCase):
@@ -119,7 +141,9 @@ class ControlLaunchTest(unittest.TestCase):
                 self.assertFalse(Path(f"/proc/{pid}").exists(), output)
 
     def call(self, service, path, **fields):
-        client = self.node.create_client(service, "/controller_manager/" + path)
+        if not path.startswith("/"):
+            path = "/controller_manager/" + path
+        client = self.node.create_client(service, path)
         self.assertTrue(client.wait_for_service(timeout_sec=5.0), path)
         future = client.call_async(service.Request(**fields))
         rclpy.spin_until_future_complete(self.node, future, timeout_sec=5.0)
@@ -144,12 +168,20 @@ class ControlLaunchTest(unittest.TestCase):
     def drive(self, commands, states, wrist):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            commands.publish(Float64MultiArray(data=[wrist, 1.25]))
+            commands.send([wrist, 1.25])
             rclpy.spin_once(self.node, timeout_sec=0.05)
             if arm_at_target(states, wrist):
                 break
         else:
             self.fail(self.log.read_text())
+
+    def next_token(self, commands):
+        previous = commands.token
+        deadline = time.monotonic() + 4
+        while previous == commands.token and time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        self.assertNotEqual(previous, commands.token, self.log.read_text())
+        return commands.token
 
     def stage_model(self, source):
         prepared = self.root / "prepared.urdf"
@@ -180,9 +212,7 @@ class ControlLaunchTest(unittest.TestCase):
         self.assertIn("version", result.stderr)
         self.assertFalse((self.root / "rejected").exists())
         states = self.observe_states()
-        commands = self.node.create_publisher(
-            Float64MultiArray, "/position_controller/commands", 1
-        )
+        commands = CommandSource(self.node)
         self.start(model=model)
         self.wait_for("Node startup checks completed")
         self.drive(commands, states, 0.5)
@@ -195,14 +225,12 @@ class ControlLaunchTest(unittest.TestCase):
             "left_elbow": 0.8,
         }
         states = self.observe_states()
-        commands = self.node.create_publisher(
-            Float64MultiArray, "/position_controller/commands", 1
-        )
+        commands = CommandSource(self.node)
         self.start(preset=ARM.with_name("dual_arm.pbtxt"), model=model)
         self.wait_for("Node startup checks completed")
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            commands.publish(Float64MultiArray(data=list(targets.values())))
+            commands.send(list(targets.values()))
             rclpy.spin_once(self.node, timeout_sec=0.05)
             if states and all(
                 abs(states[-1].get(name, math.nan) - value) < 1e-6
@@ -221,14 +249,12 @@ class ControlLaunchTest(unittest.TestCase):
 
     def test_full_loop_claims_shutdown_and_restart(self):
         states = self.observe_states(depth=1)
-        commands = self.node.create_publisher(
-            Float64MultiArray, "/position_controller/commands", 1
-        )
+        commands = CommandSource(self.node)
         self.start()
         log = self.wait_for("Node startup checks completed")
         self.assertLess(
             log.index("Received first complete joint state"),
-            log.index("activate successful"),
+            log.index("Activating controllers: [ position_controller ]"),
         )
         claims = {
             c.name: c.claimed_interfaces
@@ -247,10 +273,12 @@ class ControlLaunchTest(unittest.TestCase):
         self.assertEqual(self.process.returncode, 0, self.log.read_text())
         self.assert_reaped()
         deadline = time.monotonic() + 3
-        while commands.get_subscription_count() and time.monotonic() < deadline:
+        while (
+            commands.publisher.get_subscription_count() and time.monotonic() < deadline
+        ):
             rclpy.spin_once(self.node, timeout_sec=0.05)
-        self.assertEqual(commands.get_subscription_count(), 0)
-        commands.publish(Float64MultiArray(data=[0.6, 1.1]))
+        self.assertEqual(commands.publisher.get_subscription_count(), 0)
+        commands.send([0.6, 1.1])
         slow = self.root / "slow.pbtxt"
         slow.write_text(
             ARM.with_suffix(".pbtxt")
@@ -260,10 +288,13 @@ class ControlLaunchTest(unittest.TestCase):
         self.start(preset=slow)
         self.wait_for("Received first complete joint state")
         deadline = time.monotonic() + 5
-        while not commands.get_subscription_count() and time.monotonic() < deadline:
+        while (
+            not commands.publisher.get_subscription_count()
+            and time.monotonic() < deadline
+        ):
             rclpy.spin_once(self.node, timeout_sec=0.02)
-        self.assertEqual(commands.get_subscription_count(), 1)
-        commands.publish(Float64MultiArray(data=[0.7, 1.2]))
+        self.assertEqual(commands.publisher.get_subscription_count(), 1)
+        commands.send([0.7, 1.2])
         controllers = self.call(ListControllers, "list_controllers").controller
         self.assertEqual(
             {c.name: c.state for c in controllers}["position_controller"], "inactive"
@@ -350,7 +381,7 @@ class ControlLaunchTest(unittest.TestCase):
         ).command_interfaces
         return {i.name: i.is_claimed for i in interfaces}
 
-    def start_two_boards(self):
+    def two_board_preset(self):
         preset = self.root / "two_boards.pbtxt"
         preset.write_text(
             ARM.with_suffix(".pbtxt")
@@ -361,10 +392,12 @@ class ControlLaunchTest(unittest.TestCase):
             )
             .replace('board_name: "arm_bus"', 'board_name: "wrist_bus"', 1)
         )
+        return preset
+
+    def start_two_boards(self):
+        preset = self.two_board_preset()
         states = self.observe_states()
-        commands = self.node.create_publisher(
-            Float64MultiArray, "/position_controller/commands", 1
-        )
+        commands = CommandSource(self.node)
         self.start(preset=preset)
         self.wait_for("Node startup checks completed")
         self.assertEqual(
@@ -372,6 +405,147 @@ class ControlLaunchTest(unittest.TestCase):
         )
         self.drive(commands, states, 0.5)
         return commands, states
+
+    def test_silent_owner_expires_with_fresh_feedback_and_requires_rearm(self):
+        preset = self.root / "timeout.pbtxt"
+        preset.write_text(
+            ARM.with_suffix(".pbtxt")
+            .read_text()
+            .replace(
+                "update_rate_hz: 100", "update_rate_hz: 100 command_timeout_ms: 400"
+            )
+        )
+        states = self.observe_states(depth=1)
+        owner = CommandSource(self.node)
+        competing = CommandSource(self.node)
+        self.node.set_parameters([Parameter("use_sim_time", value=True)])
+        self.assertEqual(self.node.get_clock().now().nanoseconds, 0)
+        counts = []
+
+        def sample(message):
+            data = {s.name: s.value for s in message.statistics}
+            if "joshua_board_1.command_batches" in data:
+                counts.append(data["joshua_board_1.command_batches"])
+
+        self.node.create_subscription(
+            Statistics,
+            "/controller_manager/introspection_data/full",
+            sample,
+            qos_profile_sensor_data,
+        )
+        self.start(preset=preset)
+        self.wait_for("Node startup checks completed")
+        paused = self.call(
+            SetParameters,
+            "/position_controller/set_parameters",
+            parameters=[Parameter("use_sim_time", value=True).to_parameter_msg()],
+        )
+        self.assertTrue(paused.results[0].successful, paused)
+        self.drive(owner, states, 0.5)
+        old = self.next_token(owner)
+        deadline = time.monotonic() + 0.9
+        while time.monotonic() < deadline:
+            competing.send([1.1, 1.25])
+            rclpy.spin_once(self.node, timeout_sec=0.02)
+        self.assertIn(
+            "position_controller: command source expired", self.log.read_text()
+        )
+        self.assertEqual(self.node.get_clock().now().nanoseconds, 0)
+        self.assertTrue(arm_at_target(states, 0.5))
+        self.assertTrue(counts, self.log.read_text())
+        self.assertGreater(counts[-1], 0)
+        frozen = counts[-1]
+        states.clear()
+        counts.clear()
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            owner.send([0.9, 1.25])
+            rclpy.spin_once(self.node, timeout_sec=0.02)
+        self.assertGreater(len(states), 5)
+        self.assertTrue(arm_at_target(states, 0.5))
+        self.assertEqual(set(counts), {frozen})
+        for change in ("deactivate_controllers", "activate_controllers"):
+            self.assertTrue(
+                self.call(
+                    SwitchController,
+                    "switch_controller",
+                    strictness=SwitchController.Request.STRICT,
+                    **{change: ["position_controller"]},
+                ).ok,
+                self.log.read_text(),
+            )
+        self.next_token(competing)
+        owner.send([0.9, 1.25], old)
+        states.clear()
+        deadline = time.monotonic() + 1
+        while len(states) < 5 and time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.02)
+        self.assertTrue(arm_at_target(states, 0.5))
+        self.drive(competing, states, 0.7)
+
+    def test_disconnected_publisher_does_not_inhibit_an_independent_group(self):
+        self.change_generated_parameters(
+            """sed -i "s/joints: .*/joints: [wrist]/" "$3/controllers.yaml"
+cat >> "$3/controllers.yaml" <<'YAML'
+peer:
+  ros__parameters:
+    joints: [elbow]
+    interface_name: position
+    command_timeout_ms: 1000
+YAML"""
+        )
+        states = self.observe_states(depth=1)
+        wrist = CommandSource(self.node)
+        peer = CommandSource(self.node, "peer")
+        self.start(preset=self.two_board_preset())
+        self.wait_for("Node startup checks completed")
+        result = self.call(
+            SetParameters,
+            "set_parameters",
+            parameters=[
+                Parameter(
+                    "peer.type", value="joshua_control/PositionController"
+                ).to_parameter_msg()
+            ],
+        )
+        self.assertTrue(result.results[0].successful)
+        self.assertTrue(self.call(LoadController, "load_controller", name="peer").ok)
+        self.assertTrue(
+            self.call(ConfigureController, "configure_controller", name="peer").ok
+        )
+        self.assertTrue(
+            self.call(
+                SwitchController,
+                "switch_controller",
+                activate_controllers=["peer"],
+                strictness=SwitchController.Request.STRICT,
+            ).ok,
+            self.log.read_text(),
+        )
+        deadline = time.monotonic() + 4
+        while not arm_at_target(states, 0.5) and time.monotonic() < deadline:
+            wrist.send([0.5])
+            peer.send([1.25])
+            rclpy.spin_once(self.node, timeout_sec=0.02)
+        self.assertTrue(arm_at_target(states, 0.5), self.log.read_text())
+        self.node.destroy_publisher(wrist.publisher)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            peer.send([1.25])
+            rclpy.spin_once(self.node, timeout_sec=0.02)
+            if "position_controller: command source expired" in self.log.read_text():
+                break
+        self.assertIn(
+            "position_controller: command source expired", self.log.read_text()
+        )
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            peer.send([1.1])
+            rclpy.spin_once(self.node, timeout_sec=0.02)
+            if abs(states[-1]["elbow"] - 1.1) < 1e-6:
+                break
+        self.assertAlmostEqual(states[-1]["wrist"], 0.5)
+        self.assertAlmostEqual(states[-1]["elbow"], 1.1)
 
     def check_boards_withdrawn(self):
         deadline = time.monotonic() + 4
@@ -413,7 +587,8 @@ class ControlLaunchTest(unittest.TestCase):
 
     def test_one_board_fault_withdraws_both_boards_from_the_shared_controller(self):
         commands, states = self.start_two_boards()
-        commands.publish(Float64MultiArray(data=[1e-100, 1.0]))
+        self.next_token(commands)
+        commands.send([1e-100, 1.0])
         self.wait_for("exceeds native float range")
         for board in self.check_boards_withdrawn():
             self.assertTrue(
@@ -512,15 +687,12 @@ class ControlLaunchTest(unittest.TestCase):
             measure,
             qos_profile_sensor_data,
         )
-        commands = self.node.create_publisher(
-            Float64MultiArray, "/position_controller/commands", 1
-        )
+        commands = CommandSource(self.node)
         self.start()
         self.wait_for_timing_startup()
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
-            if not arm_at_target(states, 0.5):
-                commands.publish(Float64MultiArray(data=[0.5, 1.25]))
+            commands.send([0.5, 1.25])
             rclpy.spin_once(self.node, timeout_sec=0.05)
             if len(samples) == 200 and "update_rate" in diagnostics:
                 break
@@ -535,14 +707,13 @@ class ControlLaunchTest(unittest.TestCase):
 
     def test_controller_error_releases_claims_and_requires_explicit_restart(self):
         states = self.observe_states()
-        commands = self.node.create_publisher(
-            Float64MultiArray, "/position_controller/commands", 1
-        )
+        commands = CommandSource(self.node)
         self.start()
         self.wait_for("Node startup checks completed")
 
         self.drive(commands, states, 0.5)
-        commands.publish(Float64MultiArray(data=[0.1]))
+        self.next_token(commands)
+        commands.send([0.1])
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             loaded = self.call(ListControllers, "list_controllers").controller
@@ -559,7 +730,7 @@ class ControlLaunchTest(unittest.TestCase):
         states.clear()
         deadline = time.monotonic() + 3
         while len(states) < 20 and time.monotonic() < deadline:
-            commands.publish(Float64MultiArray(data=[0.3, 1.2]))
+            commands.send([0.3, 1.2])
             rclpy.spin_once(self.node, timeout_sec=0.05)
         self.assertGreaterEqual(len(states), 20, self.log.read_text())
         for state in states:

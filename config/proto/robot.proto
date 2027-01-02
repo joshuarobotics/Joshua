@@ -16,6 +16,9 @@ message JointControl {
   repeated robot.action.Actuator joints = 2;
   // Each listed board has an external bus owner. Omitted boards belong to Joshua.
   repeated string vendor_boards = 3;
+  // More than one update period, at most 60000 ms. Unset uses the greater
+  // of 1000 ms and three update periods rounded up to whole milliseconds.
+  optional uint32 command_timeout_ms = 4;
 }
 
 message Robot {

@@ -75,6 +75,7 @@ class BoardSystem final : public hardware_interface::SystemInterface {
   double interval_us_ = 0;
   double duration_us_ = 0;
   double cycles_ = 0;
+  double command_batches_ = 0;
 };
 
 }  // namespace ros2_control_adapter

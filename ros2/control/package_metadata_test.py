@@ -12,6 +12,8 @@ REQUIRED = {
     "ros-jazzy-ros2-control (<< 5)",
     "ros-jazzy-hardware-interface (>= 4.50.0)",
     "ros-jazzy-hardware-interface (<< 5)",
+    "ros-jazzy-controller-interface (>= 4)",
+    "ros-jazzy-controller-interface (<< 5)",
     "ros-jazzy-pluginlib (>= 5)",
     "ros-jazzy-pluginlib (<< 6)",
     "ros-jazzy-joint-state-broadcaster (>= 4)",
