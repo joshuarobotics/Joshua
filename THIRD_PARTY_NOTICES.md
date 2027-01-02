@@ -49,7 +49,6 @@ terms. Verify the exact Python runtime and base image separately before
 redistribution. The [mock arm](tools/model/testdata/arm.usda) is original
 Joshua fixture data under Apache-2.0. Review the rights to each other input
 model and its referenced assets before distributing derived files.
-No NVIDIA exporter code, Kit runtime or NVIDIA assets are included.
 
 ## SOEM
 

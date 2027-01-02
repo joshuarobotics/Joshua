@@ -317,8 +317,8 @@ def Xform "external" (
             ),
             (
                 "</mock_arm/hand>",
-                "</mock_arm/hand>\n custom float newton:velocityLimit = 1",
-                "wrist.*newton:velocityLimit",
+                "</mock_arm/hand>\n custom float vendor:velocityLimit = 1",
+                "wrist.*vendor:velocityLimit",
             ),
             (
                 'def Xform "base"',
