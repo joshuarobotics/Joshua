@@ -152,8 +152,11 @@ class ControlLaunchTest(unittest.TestCase):
             self.fail(self.log.read_text())
 
     def test_prepared_usd_model_drives_mock_arm(self):
+        prepared = self.root / "prepared.urdf"
+        converter = [sys.argv[3], sys.argv[4], prepared]
+        subprocess.run(converter, check=True)
         model = self.root / "arm.urdf"
-        subprocess.run([sys.argv[3], sys.argv[4], model], check=True)
+        subprocess.run([*converter, "--stage", model], check=True)
         unsupported = self.root / "unsupported.urdf"
         unsupported.write_text(
             model.read_text().replace('version="1.0"', 'version="1.2"')

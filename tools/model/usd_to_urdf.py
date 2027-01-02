@@ -203,19 +203,27 @@ def convert(stage):
         f"expected a single connected tree, roots {roots}",
     )
     ET.indent(robot)
-    return ET.tostring(robot, encoding="unicode") + "\n"
+    return robot
 
 
-def prepare(source, output, check=False):
-    model = convert(Usd.Stage.Open(str(source)))
+def prepare(source, output, check=False, stage=None):
+    robot = convert(Usd.Stage.Open(str(source)))
+    model = ET.tostring(robot, encoding="utf-8") + b"\n"
+    if (check or stage is not None) and output.read_bytes() != model:
+        raise ValueError(f"{output} is stale or differs from {source}")
     if check:
-        if output.read_text() != model:
-            raise ValueError(f"{output} is stale or differs from {source}")
         return
-    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+    destination = stage or output
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
         staged = Path(directory) / "model.urdf"
-        staged.write_text(model)
-        output.hardlink_to(staged)
+        staged.write_bytes(model)
+        destination.hardlink_to(staged)
+    print(
+        f"{destination}: URDF {robot.get('version')} "
+        f"(links={len(robot.findall('link'))}, joints={len(robot.findall('joint'))}). "
+        "Kinematics and limits only. "
+        "Visuals, collisions, inertia and dynamics stay in USD."
+    )
 
 
 def main():
@@ -223,15 +231,22 @@ def main():
         description="Prepare a plain URDF 1.0 from a USD Physics articulation"
     )
     parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument(
+    parser.add_argument("output", type=Path, help="prepared URDF path")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--check",
         action="store_true",
         help="check an existing export against its source",
     )
+    mode.add_argument(
+        "--stage",
+        type=Path,
+        metavar="DESTINATION",
+        help="verify the export against its source and write a new deployment copy",
+    )
     args = parser.parse_args()
     try:
-        prepare(args.source, args.output, args.check)
+        prepare(args.source, args.output, args.check, args.stage)
     except (OSError, ValueError, Tf.ErrorException) as error:
         parser.error(str(error))
 

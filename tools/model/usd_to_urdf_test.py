@@ -23,6 +23,7 @@ class ModelTest(unittest.TestCase):
             text=True,
             capture_output=True,
         )
+        self.stdout = result.stdout
         if error is None:
             self.assertEqual(result.returncode, 0, result.stderr)
             return ET.parse(self.model).getroot()
@@ -31,6 +32,10 @@ class ModelTest(unittest.TestCase):
 
     def test_plain_arm(self):
         robot = self.prepare()
+        self.assertIn("URDF 1.0 (links=3, joints=2)", self.stdout)
+        self.assertIn(
+            "Visuals, collisions, inertia and dynamics stay in USD", self.stdout
+        )
         self.assertEqual(robot.attrib, {"name": "mock_arm", "version": "1.0"})
         self.assertIsNone(robot.find("ros2_control"))
         self.assertEqual(
@@ -186,6 +191,30 @@ class ModelTest(unittest.TestCase):
         self.model.write_text(exported)
         self.prepare(ARM.replace("183.346494", "170"), "--check", error="stale")
         self.assertEqual(self.model.read_text(), exported)
+
+    def test_stage_publishes_an_independent_verified_copy(self):
+        self.prepare()
+        exported = self.model.read_bytes()
+        destination = self.model.with_name("deploy.urdf")
+        self.prepare(ARM, "--stage", destination)
+        self.assertIn(str(destination), self.stdout)
+        self.assertEqual(destination.read_bytes(), exported)
+        self.prepare(ARM, "--stage", destination, error="File exists")
+        self.model.write_bytes(b"edited")
+        self.assertEqual(destination.read_bytes(), exported)
+
+    def test_stage_rejects_missing_stale_or_invalid_inputs_without_fallback(self):
+        destination = self.model.with_name("deploy.urdf")
+        self.prepare(ARM, "--stage", destination, error="No such file")
+        self.prepare()
+        self.prepare(
+            ARM.replace("183.346494", "170"), "--stage", destination, error="stale"
+        )
+        invalid = ARM.replace("custom double urdf:limit:velocity = 1", "")
+        self.prepare(invalid, "--stage", destination, error="elbow.*velocity")
+        self.model.write_bytes(self.model.read_bytes().replace(b"\n", b"\r\n"))
+        self.prepare(ARM, "--stage", destination, error="stale")
+        self.assertFalse(destination.exists())
 
 
 if __name__ == "__main__":

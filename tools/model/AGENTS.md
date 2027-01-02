@@ -14,36 +14,41 @@ declarations. A different backend can consume the original USD directly.
 Use the [authored model](testdata/arm.usda) with the existing
 [mock preset](../../ros2/control/testdata/arm.pbtxt). Run from the repository
 root on x86-64. The first build downloads the pinned wheel through Bazel.
-Once cached, generation and checking work offline. Use a new output path.
-The tool stages a complete file and refuses to replace an existing destination.
+Once cached, generation and staging work offline. Use a new path for each
+output. The tool writes complete files and refuses to replace a destination.
+Each successful write reports the link and joint counts and what stays in USD.
 
 ```bash
 docker compose build test-u24 build-control-u24-x86
 docker compose run --rm -T test-u24 bash -ec '
   mkdir -p /workspace/dist/model
   source_model=/workspace/tools/model/testdata/arm.usda
-  model=/workspace/dist/model/arm.urdf
+  prepared=/workspace/dist/model/prepared.urdf
   bazel run --config=u24 --config=x86-base \
     --@rules_python//python/config_settings:python_version=3.12 \
-    //tools/model:usd_to_urdf -- "$source_model" "$model"
-  bazel-bin/tools/model/usd_to_urdf --check "$source_model" "$model"'
+    //tools/model:usd_to_urdf -- "$source_model" "$prepared"'
 ```
 
-Before deployment run `--check` with the current source and the exact prepared
-file. It compares the file to a fresh export, including names, origins, limits
-and format version. A changed kinematic tree, a substituted placeholder or
-even manual reformatting fails the check. If it fails, regenerate to a new
-path. A change to omitted geometry alone does not invalidate the tree.
-The deployed launcher consumes only the chosen URDF and cannot check a USD
-source it does not have.
+At deployment, use `--stage DESTINATION` to compare the prepared file with a
+fresh export of the current USD. Only a byte-for-byte match produces a new,
+independent copy. Use `--check` instead for a read-only comparison. Changed
+joint limits, substituted values and even line ending changes fail both
+checks. Changes to omitted geometry alone do not invalidate the tree.
+On failure, stop and correct the source or regenerate to a new path.
+Never reuse a previous deployment copy after a failed check.
 
-For Jazzy, run the packaged mapper offline to inspect its output, then pass
-the **plain** prepared model to the launcher. The example runs only the mock.
+The following commands stage the model before running the packaged Jazzy
+mapper and launcher. The launcher takes only the **plain** staged URDF and
+cannot recheck the USD. The example runs only the mock.
 Use Ctrl+C to stop. For direct URDF input keep using
 [the original launch command](../../ros2/AGENTS.md#launch-coordinated-joint-control).
 
 ```bash
-TARGET=//ros2/control:ros2_control_pkg docker compose run --rm build-control-u24-x86
+TARGET=//ros2/control:ros2_control_pkg docker compose run --rm build-control-u24-x86 &&
+docker compose run --rm -T test-u24 bazel run --config=u24 --config=x86-base \
+  --@rules_python//python/config_settings:python_version=3.12 \
+  //tools/model:usd_to_urdf -- /workspace/tools/model/testdata/arm.usda \
+  /workspace/dist/model/prepared.urdf --stage /workspace/dist/model/arm.urdf &&
 docker compose run --rm build-control-u24-x86 bash -ec '
   dpkg -i dist/u24/x86/joshua-ros2-control.deb
   preset=/workspace/ros2/control/testdata/arm.pbtxt
@@ -90,4 +95,4 @@ Only the conversion executable selects Python 3.12 and the isolated
 [OpenUSD wheel](requirements.lock). See [third-party notices](../../THIRD_PARTY_NOTICES.md#openusd-model-preparation).
 [CLI tests](usd_to_urdf_test.py) exercise valid and invalid models in both
 core images. The [Jazzy launch test](../../ros2/control/launch_test.py) rejects
-URDF 1.2 through the packaged mapper and drives the mock with the 1.0 export.
+URDF 1.2 through the packaged mapper and drives the mock with the staged 1.0 export.
