@@ -76,8 +76,9 @@ docker compose run --rm build-control-u24-x86 bash -ec '
   configuration. Flatten instances and point instancers in the robot first.
   The tool checks external instances for joints targeting the robot. Every
   transform operation on a link or its inherited frame must resolve to a
-  static value.
-- Each enabled rigid body supplies one link. Link names and joint names must
+  static value. Active orientation quaternions must be finite and nonzero.
+- Each enabled rigid body supplies one link. Omit `physics:rigidBodyEnabled`
+  or set it to a static boolean `true`. Link names and joint names must
   each be unique within the robot. Names come from the prim, without its
   parent path. Use one connected tree. Declare every joint that targets the
   robot under its default prim. The root link defines the base frame.

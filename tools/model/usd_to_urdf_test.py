@@ -224,6 +224,42 @@ def Xform "external" (
             with self.subTest(prim=prim):
                 self.prepare(source, "--check", error=prim + ".*unresolved.*translate")
 
+    def test_link_orientation_must_be_finite_and_nonzero(self):
+        def source(rotation):
+            return ARM.replace(
+                ") {}",
+                f""") {{
+                quatf xformOp:orient:mount = {rotation}
+                uniform token[] xformOpOrder = ["xformOp:orient:mount"]
+            }}""",
+                1,
+            )
+
+        self.prepare(source("(1,0,0,0)"))
+        for rotation in ("(0,0,0,0)", "(nan,0,0,0)", "(1,inf,0,0)"):
+            with self.subTest(rotation=rotation):
+                destination = self.model.with_name(rotation + ".urdf")
+                self.prepare(
+                    source(rotation), "--stage", destination, error="base.*orient:mount"
+                )
+                self.assertFalse(destination.exists())
+
+    def test_rigid_body_enabled_requires_a_static_boolean(self):
+        def source(declaration):
+            return ARM.replace(") {}", ") {\n" + declaration + "\n}", 1)
+
+        self.prepare(source("bool physics:rigidBodyEnabled = true"))
+        for declaration in (
+            'string physics:rigidBodyEnabled = "false"',
+            "bool physics:rigidBodyEnabled.connect = </mock_arm/off>",
+            "bool physics:rigidBodyEnabled.timeSamples = {1: true}",
+            "bool physics:rigidBodyEnabled = false",
+        ):
+            with self.subTest(declaration=declaration):
+                self.prepare(
+                    source(declaration), "--check", error="base.*rigidBodyEnabled"
+                )
+
     def test_reset_and_inverse_transform_ops(self):
         source = ARM.replace(
             ") {}",

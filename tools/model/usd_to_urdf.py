@@ -108,6 +108,25 @@ def write_origin(element, joint, parent, child, meters):
     )
 
 
+def validate_static_attribute(attr):
+    prim = attr.GetPrim()
+    if attr.GetNamespace() == "physics":
+        expected = attr.GetTypeName()
+        for spec in attr.GetPropertyStack():
+            require(
+                isinstance(spec, Sdf.AttributeSpec)
+                and spec.typeName.type == expected.type,
+                prim,
+                f"{attr.GetName()} requires {expected}",
+            )
+    require(
+        not attr.GetNumTimeSamples() and not attr.GetConnections(),
+        prim,
+        f"non-static {attr.GetName()}",
+    )
+    require(attr.Get() is not None, prim, f"blocked {attr.GetName()}")
+
+
 def write_joint(robot, prim, links, parents, meters):
     joint = UsdPhysics.Joint(prim)
     revolute = prim.IsA(UsdPhysics.RevoluteJoint)
@@ -120,23 +139,8 @@ def write_joint(robot, prim, links, parents, meters):
     fields = JOINT_FIELDS | REVOLUTE_FIELDS if revolute else JOINT_FIELDS
     for prop in prim.GetAuthoredProperties():
         require(prop.GetName() in fields, prim, f"unsupported {prop.GetName()}")
-        if not isinstance(prop, Usd.Attribute):
-            continue
-        if prop.GetNamespace() == "physics":
-            expected = prop.GetTypeName()
-            for spec in prop.GetPropertyStack():
-                require(
-                    isinstance(spec, Sdf.AttributeSpec)
-                    and spec.typeName.type == expected.type,
-                    prim,
-                    f"{prop.GetName()} requires {expected}",
-                )
-        require(
-            not prop.GetNumTimeSamples() and not prop.GetConnections(),
-            prim,
-            f"non-static {prop.GetName()}",
-        )
-        require(prop.Get() is not None, prim, f"blocked {prop.GetName()}")
+        if isinstance(prop, Usd.Attribute):
+            validate_static_attribute(prop)
     require(joint.GetJointEnabledAttr().Get(), prim, "disabled joint")
 
     def body(rel):
@@ -178,19 +182,27 @@ def validate_link_transforms(prim, checked):
         checked.add(prim)
         xform = UsdGeom.Xformable(prim)
         if xform:
-            ops = {op.GetOpName(): op.GetAttr() for op in xform.GetOrderedXformOps()}
+            ops = {op.GetOpName(): op for op in xform.GetOrderedXformOps()}
             for name in reversed(xform.GetXformOpOrderAttr().Get() or []):
                 if name == "!resetXformStack!":
                     return
-                attr = ops.get(name)
+                op = ops.get(name)
+                require(op, prim, f"unresolved transform {name}")
+                attr = op.GetAttr()
+                require(not attr.GetNumTimeSamples(), prim, "animated transform")
+                value = attr.Get()
                 require(
-                    not attr or not attr.GetNumTimeSamples(), prim, "animated transform"
-                )
-                require(
-                    attr and attr.Get() is not None and not attr.GetConnections(),
+                    value is not None and not attr.GetConnections(),
                     prim,
                     f"unresolved transform {name}",
                 )
+                if op.GetOpType() == UsdGeom.XformOp.TypeOrient:
+                    require(
+                        isinstance(value, (Gf.Quath, Gf.Quatf, Gf.Quatd))
+                        and 0 < value.GetLength() < math.inf,
+                        prim,
+                        f"invalid quaternion for {name}",
+                    )
         prim = prim.GetParent()
 
 
@@ -243,11 +255,8 @@ def convert(stage):
             validate_link_transforms(prim, checked_frames)
             require(prim.GetName() not in names, prim, "duplicate link name")
             enabled = UsdPhysics.RigidBodyAPI(prim).GetRigidBodyEnabledAttr()
-            require(
-                enabled.Get() and not enabled.GetNumTimeSamples(),
-                prim,
-                "disabled or animated link",
-            )
+            validate_static_attribute(enabled)
+            require(enabled.Get() is True, prim, "expected physics:rigidBodyEnabled")
             names.add(prim.GetName())
             transform = cache.GetLocalToWorldTransform(prim)
             require(
