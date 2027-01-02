@@ -36,6 +36,10 @@ Keep `prepared.urdf.json` beside `prepared.urdf` on the preparation host.
 The manifest records the robot root, selected variants, OpenUSD version,
 export settings and SHA-256 hashes of the exporter, URDF, source layer,
 referenced layers and assets. Paths are relative to the source directory.
+Dependency lookup uses the stage's search paths. The manifest hashes each
+local USDZ archive once, including its embedded layers and assets. Use
+literal asset paths. The tool rejects path expressions because layer-local
+variables can select a different file during dependency discovery.
 The exporter uses local files. It exports no meshes and makes no collision
 or dynamics approximation. Geometry and inertias remain in USD.
 

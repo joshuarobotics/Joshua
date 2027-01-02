@@ -10,7 +10,7 @@ from ctypes import c_float
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdPhysics, UsdUtils
+from pxr import Ar, Gf, Sdf, Tf, Usd, UsdGeom, UsdPhysics, UsdUtils
 
 USD_PHYSICS_SENTINEL_LIMIT = c_float(0.5e38).value
 TRANSLATION_TOLERANCE_M = 1e-6
@@ -297,18 +297,36 @@ def file_hash(path):
 
 
 def model_manifest(scene, robot, model):
+    def validate_dependency(layer, dependency):
+        if Sdf.VariableExpression.IsExpression(dependency.rawAssetPath):
+            raise ValueError(
+                f"{layer.identifier}: unsupported asset expression "
+                f"{dependency.rawAssetPath}"
+            )
+        return dependency
+
+    def local_file(path):
+        if Ar.IsPackageRelativePath(path):
+            return Ar.SplitPackageRelativePathOuter(path)[0]
+        return path
+
     source = Path(scene.GetRootLayer().realPath)
-    layers, assets, missing = UsdUtils.ComputeAllDependencies(str(source))
+    with Ar.ResolverContextBinder(scene.GetPathResolverContext()):
+        layers, assets, missing = UsdUtils.ComputeAllDependencies(
+            str(source), validate_dependency
+        )
     if missing:
         raise ValueError(f"unresolved USD assets: {', '.join(map(str, missing))}")
+    layer_files = {local_file(layer.realPath) for layer in layers}
+    asset_files = {local_file(path) for path in assets} - layer_files
 
     def hashes(paths):
         return {os.path.relpath(p, source.parent): file_hash(p) for p in paths}
 
     return {
         "source": source.name,
-        "layers": hashes(layer.realPath for layer in layers),
-        "assets": hashes(assets),
+        "layers": hashes(layer_files),
+        "assets": hashes(asset_files),
         "root": str(scene.GetDefaultPrim().GetPath()),
         "variants": {
             str(prim.GetPath()): prim.GetVariantSets().GetAllVariantSelections()

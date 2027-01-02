@@ -2,12 +2,14 @@ import hashlib
 import json
 import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from zipfile import ZipFile, ZipInfo, sizeFileHeader
 
 ARM = Path("tools/model/testdata/arm.usda").read_text()
 
@@ -456,6 +458,87 @@ def Xform "hand" {
         self.prepare(source, "--stage", destination, error="invalid manifest")
         self.manifest.unlink()
         self.prepare(source, "--stage", destination, error="No such file")
+        self.assertFalse(destination.exists())
+
+    def test_nested_reference_uses_the_stage_search_path(self):
+        root = self.source.parent
+        (root / "nested").mkdir()
+        (root / "nested/hand.usda").write_text(
+            """#usda 1.0
+def Xform "hand" {
+    def "collision" (prepend references = @collision.usda@</collision>) {}
+}
+"""
+        )
+        collision = root / "collision.usda"
+        shape = '#usda 1.0\ndef Sphere "collision" {\n double radius = 1\n}'
+        collision.write_text(shape)
+        source = ARM.replace(
+            'def Xform "hand" (',
+            'def Xform "hand" (\n prepend references = @nested/hand.usda@</hand>',
+        )
+        self.prepare(source)
+        self.prepare(source, "--check")
+        collision.write_text(shape.replace("radius = 1", "radius = 2"))
+        destination = root / "deploy.urdf"
+        self.prepare(source, "--stage", destination, error="stale.*collision.usda")
+        self.assertFalse(destination.exists())
+
+    def test_overridden_asset_expressions_cannot_hide_a_dependency(self):
+        root = self.source.parent
+        source = ARM.replace(
+            'upAxis = "Z"',
+            'upAxis = "Z"\n expressionVariables = {string SHAPE = "selected.usda"}',
+        ).replace(
+            'def Xform "hand" (',
+            'def Xform "hand" (\n prepend references = @hand.usda@</hand>',
+        )
+        for name in ("default.usda", "selected.usda"):
+            (root / name).write_text('#usda 1.0\ndef Sphere "collision" {}')
+        for dependency in (
+            'def "collision" (prepend references = @`"${SHAPE}"`@</collision>) {}',
+            'custom asset shape = @`"${SHAPE}"`@',
+        ):
+            with self.subTest(dependency=dependency):
+                (root / "hand.usda").write_text(
+                    '#usda 1.0\n(expressionVariables = {string SHAPE = "default.usda"})'
+                    '\ndef Xform "hand" {\n' + dependency + "\n}"
+                )
+                self.prepare(source, error="hand.usda.*expression")
+                self.assertFalse(self.model.exists())
+                self.assertFalse(self.manifest.exists())
+
+    def test_package_member_changes_invalidate_the_archive(self):
+        root = self.source.parent
+        package = root / "hand.usdz"
+
+        def write_package(texture):
+            hand = (
+                b'#usda 1.0\ndef Xform "hand" {\n custom asset texture = @tex.png@\n}'
+            )
+            with ZipFile(package, "w") as archive:
+                for name, data in (("hand.usda", hand), ("tex.png", texture)):
+                    entry = ZipInfo(name)
+                    offset = archive.fp.tell() + sizeFileHeader + len(name) + 4
+                    padding = -offset % 64
+                    entry.extra = struct.pack("<HH", 0x1986, padding) + bytes(padding)
+                    archive.writestr(entry, data)
+
+        write_package(b"first")
+        source = ARM.replace(
+            'def Xform "hand" (',
+            'def Xform "hand" (\n prepend references = @hand.usdz@</hand>',
+        )
+        self.prepare(source)
+        data = json.loads(self.manifest.read_bytes())
+        self.assertEqual(
+            data["layers"]["hand.usdz"],
+            hashlib.sha256(package.read_bytes()).hexdigest(),
+        )
+        self.prepare(source, "--stage", root / "valid.urdf")
+        write_package(b"second")
+        destination = root / "stale.urdf"
+        self.prepare(source, "--stage", destination, error="stale.*hand.usdz")
         self.assertFalse(destination.exists())
 
     def test_unresolved_asset_prevents_preparation(self):
