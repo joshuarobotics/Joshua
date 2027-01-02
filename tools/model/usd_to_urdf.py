@@ -1,16 +1,21 @@
 import argparse
 import math
+import stat
 import tempfile
 import xml.etree.ElementTree as ET
+from ctypes import c_float
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-from pxr import Gf, Tf, Usd, UsdGeom, UsdPhysics
+from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdPhysics
 
+USD_PHYSICS_SENTINEL_LIMIT = c_float(0.5e38).value
+TRANSLATION_TOLERANCE_M = 1e-6
+ROTATION_MATRIX_TOLERANCE = 1e-5
 AXES = {"X": "1 0 0", "Y": "0 1 0", "Z": "0 0 1"}
+BODY_FIELDS = ("physics:body0", "physics:body1")
 JOINT_FIELDS = {
-    "physics:body0",
-    "physics:body1",
+    *BODY_FIELDS,
     "physics:localPos0",
     "physics:localPos1",
     "physics:localRot0",
@@ -50,7 +55,9 @@ def write_limits(element, prim):
             prim,
             f"missing or invalid {key}",
         )
-        if not angular:
+        if angular:
+            require(abs(value) < USD_PHYSICS_SENTINEL_LIMIT, prim, f"disabled {key}")
+        else:
             require(value > 0, prim, f"expected positive {key}")
         limits[name] = math.radians(value) if angular else value
     require(limits["lower"] < limits["upper"], prim, "unordered position limits")
@@ -73,8 +80,15 @@ def write_origin(element, joint, parent, child, meters):
     origin = (
         Gf.Matrix4d().SetRotate(rotation.GetNormalized()).SetTranslateOnly(position)
     )
+    expected = origin * parent
+    delta_m = (expected.ExtractTranslation() - child.ExtractTranslation()) * meters
     require(
-        Gf.IsClose(origin * parent, child, 1e-6),
+        delta_m.GetLength() <= TRANSLATION_TOLERANCE_M
+        and Gf.IsClose(
+            expected.ExtractRotationMatrix(),
+            child.ExtractRotationMatrix(),
+            ROTATION_MATRIX_TOLERANCE,
+        ),
         prim,
         "inconsistent zero-pose frames",
     )
@@ -99,17 +113,28 @@ def write_joint(robot, prim, links, parents, meters):
         prim,
         f"unsupported {prim.GetTypeName()}",
     )
-    require(joint.GetJointEnabledAttr().Get(), prim, "disabled joint")
+    require(not prim.HasAPI(UsdPhysics.DriveAPI), prim, "unsupported drive")
     fields = JOINT_FIELDS | REVOLUTE_FIELDS if revolute else JOINT_FIELDS
     for prop in prim.GetAuthoredProperties():
         require(prop.GetName() in fields, prim, f"unsupported {prop.GetName()}")
-        if isinstance(prop, Usd.Attribute):
-            require(
-                not prop.GetNumTimeSamples() and not prop.GetConnections(),
-                prim,
-                f"non-static {prop.GetName()}",
-            )
-            require(prop.Get() is not None, prim, f"blocked {prop.GetName()}")
+        if not isinstance(prop, Usd.Attribute):
+            continue
+        if prop.GetNamespace() == "physics":
+            expected = prop.GetTypeName()
+            for spec in prop.GetPropertyStack():
+                require(
+                    isinstance(spec, Sdf.AttributeSpec)
+                    and spec.typeName.type == expected.type,
+                    prim,
+                    f"{prop.GetName()} requires {expected}",
+                )
+        require(
+            not prop.GetNumTimeSamples() and not prop.GetConnections(),
+            prim,
+            f"non-static {prop.GetName()}",
+        )
+        require(prop.Get() is not None, prim, f"blocked {prop.GetName()}")
+    require(joint.GetJointEnabledAttr().Get(), prim, "disabled joint")
 
     def body(rel):
         paths = rel.GetTargets()
@@ -134,7 +159,7 @@ def write_joint(robot, prim, links, parents, meters):
 
 
 def validate_external_joint(prim, root_path):
-    for field in ("physics:body0", "physics:body1"):
+    for field in BODY_FIELDS:
         rel = prim.GetRelationship(field)
         if rel:
             for target in rel.GetForwardedTargets():
@@ -191,17 +216,23 @@ def convert(stage):
     cache = UsdGeom.XformCache()
     checked_frames = set()
     root_path = root.GetPath()
-    for prim in stage.Traverse():
+    for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
         if not prim.GetPath().HasPrefix(root_path):
             validate_external_joint(prim, root_path)
             continue
-        require(not prim.IsInstance(), prim, "instances are unsupported")
+        require(
+            not prim.IsInstance() and not prim.IsA(UsdGeom.PointInstancer),
+            prim,
+            "instances are unsupported",
+        )
         require(
             prim == root or not prim.HasAPI(UsdPhysics.ArticulationRootAPI),
             prim,
             "nested articulation",
         )
-        if prim.IsA(UsdPhysics.Joint) or prim.HasRelationship("physics:body0"):
+        if prim.IsA(UsdPhysics.Joint) or any(
+            prim.HasRelationship(field) for field in BODY_FIELDS
+        ):
             require(prim.GetName() not in joints, prim, "duplicate joint name")
             joints[prim.GetName()] = prim
             continue
@@ -242,15 +273,26 @@ def convert(stage):
     return robot
 
 
+def verify_prepared(output, model, source):
+    if not stat.S_ISREG(output.stat().st_mode):
+        raise ValueError(f"{output} must be a regular file")
+    with output.open("rb") as prepared:
+        if prepared.read(len(model) + 1) != model:
+            raise ValueError(f"{output} is stale or differs from {source}")
+
+
 def prepare(source, output, check=False, stage=None):
+    source = source.parent.resolve(strict=True) / source.name
     robot = convert(Usd.Stage.Open(str(source)))
     model = ET.tostring(robot, encoding="utf-8") + b"\n"
-    if (check or stage is not None) and output.read_bytes() != model:
-        raise ValueError(f"{output} is stale or differs from {source}")
+    if check or stage is not None:
+        verify_prepared(output, model, source)
     if check:
         return
     destination = stage or output
-    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+    with tempfile.TemporaryDirectory(
+        dir=destination.parent.resolve(strict=True)
+    ) as directory:
         staged = Path(directory) / "model.urdf"
         staged.write_bytes(model)
         destination.hardlink_to(staged)
