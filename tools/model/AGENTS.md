@@ -126,9 +126,10 @@ The [offline test](../../ros2/control/model_equivalence_test.py) runs in the
 core image without ros2_control. It uses the original arm and a
 [dual arm](testdata/dual_arm.usda) with rotated shoulders and fixed tool
 offsets in centimeters. Each has one preset and a separately authored URDF
-in [the control fixtures](../../ros2/control/testdata). The test rotates
-composed USD body frames around their world-space joint axes. It evaluates
-URDF origins and axes along the chain to the base independently. At the
+in [the control fixtures](../../ros2/control/testdata). The test reads the
+staged URDF back and compares it with OpenUSD's typed physics descriptors.
+It rotates rigid bodies around their world-space joint axes and independently
+evaluates URDF origins and axes along the chain to the base. At the
 operational midpoint, near each limit and at a combined pose, each translation
 component must agree within 1e-6 m and each rotation matrix entry within 1e-6.
 The same absolute tolerance applies to limits in radians, rad/s and N·m.

@@ -43,30 +43,18 @@ def urdf_pose(joints, tip, angles):
     return pose
 
 
-def usd_pose(stage, tip, angles):
-    cache = UsdGeom.XformCache()
-    meters = UsdGeom.GetStageMetersPerUnit(stage)
-    links = {}
-    incoming = {}
-    for prim in stage.Traverse():
-        if prim.HasAPI(UsdPhysics.RigidBodyAPI):
-            links[prim.GetName()] = cache.GetLocalToWorldTransform(prim)
-        if prim.IsA(UsdPhysics.Joint):
-            joint = UsdPhysics.Joint(prim)
-            incoming[joint.GetBody1Rel().GetTargets()[0].name] = joint
-    pose = links[tip]
+def usd_pose(links, incoming, tip, angles):
+    pose = Gf.Matrix4d(links[tip])
     while tip != "base":
         joint = incoming[tip]
-        revolute = UsdPhysics.RevoluteJoint(joint.GetPrim())
-        if revolute:
-            axis = links[tip].TransformDir(AXES[revolute.GetAxisAttr().Get()])
+        if isinstance(joint, UsdPhysics.RevoluteJointDesc):
+            axis = links[tip].TransformDir(AXES[str(joint.axis)])
             pivot = links[tip].ExtractTranslation()
             pose *= Gf.Matrix4d().SetTranslate(-pivot)
-            pose *= rotation(axis, angles[joint.GetPrim().GetName()])
+            pose *= rotation(axis, angles[joint.primPath.name])
             pose *= Gf.Matrix4d().SetTranslate(pivot)
-        tip = joint.GetBody0Rel().GetTargets()[0].name
-    pose *= links["base"].GetInverse()
-    return pose.SetTranslateOnly(pose.ExtractTranslation() * meters)
+        tip = joint.body0.name
+    return pose * links["base"].GetInverse()
 
 
 def read_joints(path):
@@ -89,6 +77,46 @@ def bindings(preset, joints):
 
 
 class EquivalenceTest(unittest.TestCase):
+    def read_physics(self, source, exported):
+        stage = Usd.Stage.Open(str(source))
+        meters = UsdGeom.GetStageMetersPerUnit(stage)
+        physics = UsdPhysics.UsdPhysicsLoadStageFromPrimRange(stage, ["/"])
+        links = {
+            body.primPath.name: Gf.Matrix4d(
+                Gf.Rotation(Gf.Quatd(body.rotation).GetNormalized()),
+                Gf.Vec3d(body.position) * meters,
+            )
+            for body in physics[UsdPhysics.ObjectType.RigidBody][1]
+        }
+        incoming = {}
+        joint_types = (
+            UsdPhysics.ObjectType.FixedJoint,
+            UsdPhysics.ObjectType.RevoluteJoint,
+        )
+        for kind, (_, joints) in physics.items():
+            if kind not in joint_types:
+                continue
+            for joint in joints:
+                name = joint.primPath.name
+                self.assertTrue(joint.isValid and joint.jointEnabled, name)
+                self.assertNotIn(joint.body1.name, incoming)
+                incoming[joint.body1.name] = joint
+        self.assertEqual({j.primPath.name for j in incoming.values()}, exported.keys())
+        for joint in physics[UsdPhysics.ObjectType.RevoluteJoint][1]:
+            name = joint.primPath.name
+            axis = vector(exported[name].find("axis").get("xyz"))
+            self.assertEqual(AXES[str(joint.axis)], axis, name)
+            self.assertTrue(joint.limit.enabled, name)
+            limit = exported[name].find("limit")
+            for field in ("lower", "upper"):
+                self.assertAlmostEqual(
+                    math.radians(getattr(joint.limit, field)),
+                    float(limit.get(field)),
+                    delta=TOLERANCE,
+                    msg=f"{name} {field}",
+                )
+        return links, incoming
+
     def compare_joints(self, reference, exported):
         self.assertEqual(reference.keys(), exported.keys())
         for name, joint in reference.items():
@@ -115,13 +143,16 @@ class EquivalenceTest(unittest.TestCase):
     def compare_robot(self, name, tips, expected):
         fixture = Path("ros2/control/testdata") / name
         source = Path("tools/model/testdata") / (name + ".usda")
-        stage = Usd.Stage.Open(str(source))
         reference = read_joints(fixture.with_suffix(".urdf"))
         with tempfile.TemporaryDirectory() as directory:
             model = Path(directory) / "model.urdf"
-            subprocess.run([sys.argv[1], source, model], check=True)
-            exported = read_joints(model)
+            staged = Path(directory) / "staged.urdf"
+            converter = [sys.argv[1], source, model]
+            subprocess.run(converter, check=True)
+            subprocess.run([*converter, "--stage", staged], check=True)
+            exported = read_joints(staged)
         self.compare_joints(reference, exported)
+        links, incoming = self.read_physics(source, exported)
         preset = fixture.with_suffix(".pbtxt")
         resolved = bindings(preset, exported)
         self.assertEqual(resolved, bindings(preset, reference))
@@ -147,7 +178,7 @@ class EquivalenceTest(unittest.TestCase):
         for angles in poses:
             for tip in tips:
                 with self.subTest(tip=tip, angles=angles):
-                    usd = usd_pose(stage, tip, angles)
+                    usd = usd_pose(links, incoming, tip, angles)
                     for joints in (reference, exported):
                         self.assertTrue(
                             Gf.IsClose(usd, urdf_pose(joints, tip, angles), TOLERANCE)
@@ -174,6 +205,19 @@ class EquivalenceTest(unittest.TestCase):
                 ("left_elbow", "left_bus", 2, 0, math.pi / 2),
             ],
         )
+
+    def test_physics_reader_detects_mistyped_axis_and_disabled_bounds(self):
+        source = Path("tools/model/testdata/arm.usda").read_text()
+        reference = read_joints("ros2/control/testdata/arm.urdf")
+        for before, after in (
+            ("token physics:axis", "string physics:axis"),
+            ("91.673247", "5e37"),
+        ):
+            with self.subTest(after=after), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "arm.usda"
+                path.write_text(source.replace(before, after, 1))
+                with self.assertRaisesRegex(AssertionError, "elbow"):
+                    self.read_physics(path, reference)
 
     def test_matching_names_cannot_hide_wrong_parent_axis_or_units(self):
         path = Path("ros2/control/testdata/dual_arm.urdf")
